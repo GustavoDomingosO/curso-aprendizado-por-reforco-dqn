@@ -1,0 +1,2242 @@
+<meta charset="utf-8">
+<title>DQN: replay buffer e rede-alvo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* ============================================================
+   PPGI071 — Aprendizado por Reforço
+   Material P1 · DQN: replay buffer e rede-alvo
+   Registro visual: caderno de laboratório / instrumentação.
+   Acentos com significado fixo:
+     --agente     (violeta) = agente, ação, política
+     --ambiente   (teal)    = ambiente, estado, transição
+     --recompensa (âmbar)   = recompensa, retorno, valor
+     --alerta     (vermelho)= limitação, armadilha, erro comum
+
+   Dois modos sobre o MESMO DOM:
+     documento     — .slide é display:contents (some do layout)
+     apresentação  — .slide vira slide de tela cheia
+
+   ESCALA NA APRESENTAÇÃO
+   No modo apresentação a fonte da RAIZ cresce com a viewport, então
+   todo tamanho em rem (botões, rótulos, leituras das demos) acompanha.
+   --ps é o zoom manual (A− / A+).
+   ============================================================ */
+
+:root {
+  --paper:      #f2f4f6;
+  --surface:    #ffffff;
+  --surface-2:  #e9ecf0;
+  --ink:        #141a20;
+  --ink-soft:   #46525e;
+  --ink-mute:   #6d7a88;
+  --rule:       #d5dae1;
+  --rule-soft:  #e5e8ed;
+
+  --agente:     #5645b8;
+  --agente-bg:  #e7e4f7;
+  --ambiente:   #0d6e7d;
+  --ambiente-bg:#dfeef0;
+  --recompensa: #a8620a;
+  --recompensa-bg:#f6ecdd;
+  --alerta:     #9d332e;
+  --alerta-bg:  #f7e7e5;
+
+  --serif: ui-serif, "Iowan Old Style", Charter, "Bitstream Charter", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans:  ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --mono:  ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --measure: 68ch;
+  --rail: 15rem;
+  --ps: 1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper:#0e1216; --surface:#161c22; --surface-2:#1e262e;
+    --ink:#e4e9ee; --ink-soft:#b4c0ca; --ink-mute:#8593a1;
+    --rule:#28323c; --rule-soft:#1d252d;
+    --agente:#a99cf0; --agente-bg:#211d3a;
+    --ambiente:#55c0d2; --ambiente-bg:#102a30;
+    --recompensa:#e2a355; --recompensa-bg:#2a2013;
+    --alerta:#e2867d; --alerta-bg:#2c1817;
+  }
+}
+:root[data-theme="dark"] {
+  --paper:#0e1216; --surface:#161c22; --surface-2:#1e262e;
+  --ink:#e4e9ee; --ink-soft:#b4c0ca; --ink-mute:#8593a1;
+  --rule:#28323c; --rule-soft:#1d252d;
+  --agente:#a99cf0; --agente-bg:#211d3a;
+  --ambiente:#55c0d2; --ambiente-bg:#102a30;
+  --recompensa:#e2a355; --recompensa-bg:#2a2013;
+  --alerta:#e2867d; --alerta-bg:#2c1817;
+}
+:root[data-theme="light"] {
+  --paper:#f2f4f6; --surface:#ffffff; --surface-2:#e9ecf0;
+  --ink:#141a20; --ink-soft:#46525e; --ink-mute:#6d7a88;
+  --rule:#d5dae1; --rule-soft:#e5e8ed;
+  --agente:#5645b8; --agente-bg:#e7e4f7;
+  --ambiente:#0d6e7d; --ambiente-bg:#dfeef0;
+  --recompensa:#a8620a; --recompensa-bg:#f6ecdd;
+  --alerta:#9d332e; --alerta-bg:#f7e7e5;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 1.0625rem;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- estrutura ---------- */
+
+.shell { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); }
+
+.rail {
+  position: sticky; top: 0; height: 100vh;
+  padding: 2rem 1.25rem 2rem 1.75rem;
+  border-right: 1px solid var(--rule);
+  display: flex; flex-direction: column; gap: 1.2rem;
+  overflow-y: auto;
+}
+.rail-brand {
+  font-family: var(--mono); font-size: .7rem; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--ink-mute); line-height: 1.5;
+}
+.rail-brand b { color: var(--ink); font-weight: 600; display: block; letter-spacing: .1em; }
+
+.rail nav { display: flex; flex-direction: column; }
+.rail nav a {
+  display: grid; grid-template-columns: 1.9rem 1fr; gap: .45rem; align-items: baseline;
+  padding: .3rem 0; text-decoration: none; color: var(--ink-soft);
+  font-family: var(--sans); font-size: .78rem; line-height: 1.25;
+  border-top: 1px solid var(--rule-soft);
+}
+.rail nav a:first-child { border-top: 0; }
+.rail nav a .n { font-family: var(--mono); font-size: .66rem; color: var(--ink-mute); }
+.rail nav a:hover { color: var(--ink); }
+.rail nav a.on, .rail nav a.on .n { color: var(--agente); }
+
+.rail-foot {
+  margin-top: auto; font-family: var(--sans); font-size: .75rem;
+  color: var(--ink-mute); display: flex; flex-direction: column; gap: .5rem;
+}
+.rail-btn {
+  font-family: var(--mono); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase;
+  background: transparent; color: var(--ink-mute); border: 1px solid var(--rule);
+  padding: .45rem .6rem; cursor: pointer; text-align: left; text-decoration: none;
+}
+.rail-btn:hover { color: var(--ink); border-color: var(--ink-mute); }
+.rail-btn.accent { color: var(--agente); border-color: var(--agente); }
+.rail-btn.accent:hover { background: var(--agente); color: var(--paper); }
+
+main { padding: 0 0 8rem; min-width: 0; }
+.wrap { max-width: var(--measure); padding: 0 2.5rem; }
+.slide { display: contents; }
+
+/* ---------- capa ---------- */
+
+.hero {
+  border-bottom: 1px solid var(--rule);
+  padding: 4.5rem 0 2.5rem;
+  background-image:
+    linear-gradient(to right, var(--rule-soft) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--rule-soft) 1px, transparent 1px);
+  background-size: 28px 28px; background-position: -1px -1px;
+}
+.eyebrow {
+  font-family: var(--mono); font-size: .7rem; letter-spacing: .16em;
+  text-transform: uppercase; color: var(--ink-mute);
+}
+h1 {
+  font-size: clamp(2.1rem, 4.4vw, 3.15rem); line-height: 1.08; font-weight: 600;
+  letter-spacing: -0.018em; margin: .7rem 0 0; text-wrap: balance; max-width: 20ch;
+}
+h1 em { font-style: italic; color: var(--agente); }
+.dek { margin: 1.1rem 0 0; font-size: 1.15rem; color: var(--ink-soft); max-width: 52ch; }
+
+.hero-fig { margin-top: 2.2rem; }
+.hero-fig canvas {
+  display: block; width: 100%; height: 210px;
+  border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
+}
+.hero-cap {
+  margin-top: .55rem; font-family: var(--sans); font-size: .78rem;
+  color: var(--ink-mute); display: flex; gap: 1.4rem; flex-wrap: wrap;
+}
+.hero-cap span::before {
+  content: ""; display: inline-block; width: 1.5rem; height: 0;
+  border-top: 2px solid currentColor; vertical-align: middle; margin-right: .45rem;
+}
+.hero-cap .k-age { color: var(--agente); }
+.hero-cap .k-amb { color: var(--ambiente); }
+.hero-cap .k-rec { color: var(--recompensa); }
+
+/* ---------- títulos de seção ---------- */
+
+.sec-head { margin: 3.4rem 0 1.4rem; }
+.sec-head .n {
+  font-family: var(--mono); font-size: .7rem; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--ink-mute);
+}
+h2 {
+  font-size: clamp(1.55rem, 2.6vw, 2rem); line-height: 1.15; font-weight: 600;
+  letter-spacing: -0.012em; margin: .35rem 0 0; text-wrap: balance;
+}
+.sec-head .sub {
+  display: block; margin-top: .4rem; font-family: var(--sans);
+  font-size: .88rem; color: var(--ink-mute); max-width: 54ch;
+}
+h3 {
+  font-family: var(--sans); font-size: .95rem; font-weight: 650;
+  letter-spacing: .01em; margin: 2rem 0 .6rem;
+}
+p { margin: 0 0 1.05rem; }
+ul, ol { margin: 0 0 1.05rem; padding-left: 1.25rem; }
+li { margin: 0 0 .4rem; }
+a { color: var(--agente); text-underline-offset: 2px; }
+strong { font-weight: 650; }
+code { font-family: var(--mono); font-size: .9em; background: var(--surface-2); padding: .05em .3em; }
+:focus-visible { outline: 2px solid var(--agente); outline-offset: 2px; }
+
+/* ---------- definições, citações, avisos ---------- */
+
+.defn {
+  border-left: 2px solid var(--agente); background: var(--agente-bg);
+  padding: .95rem 1.2rem; margin: 0 0 1.1rem;
+}
+.defn .lab {
+  display: block; font-family: var(--mono); font-size: .66rem; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--agente); margin-bottom: .3rem;
+}
+.defn p { margin: 0 0 .7rem; }
+.defn p:last-child { margin-bottom: 0; }
+.defn ul { margin: .5rem 0 0; }
+.defn.amb { border-left-color: var(--ambiente); background: var(--ambiente-bg); }
+.defn.amb .lab { color: var(--ambiente); }
+.defn.rec { border-left-color: var(--recompensa); background: var(--recompensa-bg); }
+.defn.rec .lab { color: var(--recompensa); }
+
+blockquote {
+  margin: 0 0 1.1rem; padding: 0 0 0 1.2rem;
+  border-left: 1px solid var(--rule); color: var(--ink-soft);
+}
+blockquote cite {
+  display: block; margin-top: .5rem; font-style: normal;
+  font-family: var(--sans); font-size: .78rem; color: var(--ink-mute);
+}
+
+.note {
+  border: 1px solid var(--rule); border-left: 2px solid var(--ink-mute);
+  padding: .8rem 1.1rem; margin: 0 0 1.1rem; background: var(--surface);
+}
+.note.problema { border-left-color: var(--alerta); background: var(--alerta-bg); }
+.note.problema .lab { color: var(--alerta); }
+.note .lab {
+  display: block; font-family: var(--mono); font-size: .66rem; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--ink-mute); margin-bottom: .3rem;
+}
+.note p { margin: 0 0 .55rem; }
+.note p:last-child { margin-bottom: 0; }
+
+/* ---------- matemática ---------- */
+
+.eq {
+  font-family: var(--serif); font-size: 1.2rem; line-height: 1.35;
+  text-align: center; margin: 1.4rem 0; overflow-x: auto; padding: .35rem 0;
+}
+.eq small { display: block; font-family: var(--sans); font-size: .72rem; color: var(--ink-mute); margin-top: .45rem; }
+.v { font-style: italic; }
+.frac {
+  display: inline-flex; flex-direction: column; vertical-align: middle;
+  text-align: center; margin: 0 .18em;
+}
+.frac > span { align-self: stretch; }          /* barra na largura do maior termo */
+.frac > span:first-child { border-bottom: 1px solid currentColor; padding: 0 .4em .12em; }
+.frac > span:last-child { padding: .12em .4em 0; }
+.sum { font-size: 1.35em; vertical-align: -0.22em; line-height: .8; margin-right: .12em; }
+.op-age { color: var(--agente); }
+.op-amb { color: var(--ambiente); }
+.op-rec { color: var(--recompensa); }
+
+/* ---------- "expandir" (detalhe que não cabe projetado) ---------- */
+
+.mais {
+  border: 1px solid var(--rule); border-left: 2px solid var(--ink-mute);
+  background: var(--surface); margin: 0 0 1.1rem;
+}
+.mais > summary {
+  cursor: pointer; list-style: none; padding: .5rem .9rem;
+  font-family: var(--sans); font-size: .78rem; font-weight: 600;
+  color: var(--ink-soft); display: flex; align-items: center; gap: .5rem;
+}
+.mais > summary::-webkit-details-marker { display: none; }
+.mais > summary::before {
+  content: "+"; font-family: var(--mono); font-size: 1rem; line-height: 1;
+  color: var(--agente); width: .7rem; text-align: center;
+}
+.mais[open] > summary::before { content: "−"; }
+.mais > summary:hover { color: var(--ink); }
+.mais .corpo { padding: .1rem .9rem .75rem 2.1rem; font-size: .95rem; color: var(--ink-soft); }
+.mais .corpo > :last-child { margin-bottom: 0; }
+.mais .corpo p { margin-bottom: .6rem; }
+.mais .corpo ul { margin-bottom: .6rem; }
+
+/* duas colunas de bullets curtos */
+.duo-lista { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 1.6rem; }
+.duo-lista ul { margin-bottom: .4rem; }
+
+/* ---------- demos ---------- */
+
+.demo { border: 1px solid var(--rule); background: var(--surface); margin: 1.3rem 0; }
+.demo-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
+  flex-wrap: wrap; padding: .7rem 1.1rem;
+  border-bottom: 1px solid var(--rule); background: var(--surface-2);
+}
+.demo-head .t { font-family: var(--sans); font-size: .78rem; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; }
+.demo-head .h { font-family: var(--sans); font-size: .76rem; color: var(--ink-mute); }
+.demo-body { padding: 1.1rem; }
+
+.ctl { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; margin-bottom: .9rem; }
+
+button.b {
+  font-family: var(--sans); font-size: .8rem; font-weight: 550; padding: .42rem .85rem;
+  border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer;
+}
+button.b:hover { border-color: var(--ink-mute); }
+button.b.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+button.b:disabled { opacity: .45; cursor: default; }
+
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--rule); }
+.seg button {
+  font-family: var(--sans); font-size: .78rem; padding: .4rem .8rem;
+  border: 0; border-left: 1px solid var(--rule);
+  background: var(--surface); color: var(--ink-soft); cursor: pointer;
+}
+.seg button:first-child { border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+
+.readout {
+  display: flex; gap: 1.8rem; flex-wrap: wrap;
+  font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: .82rem;
+  margin-top: .9rem; padding-top: .8rem; border-top: 1px solid var(--rule-soft);
+}
+.readout div { display: flex; flex-direction: column; gap: .15rem; }
+.readout .k { font-size: .64rem; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-mute); }
+.readout .val { font-size: 1.15rem; }
+.readout .val.age { color: var(--agente); }
+.readout .val.amb { color: var(--ambiente); }
+.readout .val.rec { color: var(--recompensa); }
+.readout .val.ale { color: var(--alerta); }
+
+canvas.plot { display: block; width: 100%; height: 250px; touch-action: none; }
+canvas.plot.curto { height: 170px; }
+canvas.plot.alto { height: 300px; }
+
+.sliders { display: flex; flex-direction: column; gap: .55rem; margin-bottom: .9rem; }
+.sld { display: grid; grid-template-columns: 12rem 1fr 4.6rem; gap: .6rem; align-items: center; }
+.sld > label { font-family: var(--sans); font-size: .8rem; color: var(--ink-soft); }
+.sld > output {
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+  font-size: .85rem; color: var(--agente); text-align: right;
+}
+input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 1.05rem;
+  background: transparent; cursor: pointer; margin: 0;
+}
+input[type="range"]::-webkit-slider-runnable-track { height: .3rem; background: var(--rule); border: 0; }
+input[type="range"]::-moz-range-track { height: .3rem; background: var(--rule); border: 0; }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: .95rem; height: .95rem; margin-top: -.33rem;
+  background: var(--agente); border: 0; border-radius: 50%;
+}
+input[type="range"]::-moz-range-thumb {
+  width: .95rem; height: .95rem; background: var(--agente); border: 0; border-radius: 50%;
+}
+label.inl { font-family: var(--sans); font-size: .82rem; color: var(--ink-soft); display: inline-flex; align-items: center; gap: .4rem; }
+
+.verdict { font-family: var(--sans); font-size: .82rem; margin-top: .8rem; padding: .5rem .7rem; border-left: 2px solid; }
+.verdict.ok { color: var(--ambiente); border-color: var(--ambiente); background: var(--ambiente-bg); }
+.verdict.rec { color: var(--recompensa); border-color: var(--recompensa); background: var(--recompensa-bg); }
+.verdict.bad { color: var(--alerta); border-color: var(--alerta); background: var(--alerta-bg); }
+
+/* trajetória (fita de S, A, R) */
+.traj {
+  font-family: var(--mono); font-size: .8rem; line-height: 1.9;
+  border: 1px solid var(--rule-soft); background: var(--surface-2);
+  padding: .6rem .7rem; margin-top: .9rem; max-height: 7.5rem; overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.traj .s { color: var(--ambiente); }
+.traj .a { color: var(--agente); }
+.traj .r { color: var(--recompensa); }
+.traj .t0 { color: var(--ink-mute); }
+
+/* barras de comparação */
+.bar-wrap { margin-top: .9rem; }
+.bar-row {
+  display: grid; grid-template-columns: 9.5rem 1fr 5.4rem; gap: .6rem; align-items: center;
+  font-family: var(--sans); font-size: .78rem; color: var(--ink-soft); margin-bottom: .45rem;
+}
+.bar-row .bar { height: .85rem; background: var(--surface-2); position: relative; }
+.bar-row .bar i { display: block; height: 100%; background: var(--ink-mute); transition: width .12s linear; }
+.bar-row.win .bar i { background: var(--recompensa); }
+.bar-row .num { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; color: var(--ink); }
+
+/* tabuleiro de valores (jogo da velha) */
+.board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; background: var(--rule); border: 1px solid var(--rule); max-width: 15rem; }
+.board div {
+  aspect-ratio: 1; background: var(--surface); display: grid; place-items: center;
+  font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: .95rem;
+}
+.board div span { position: relative; z-index: 1; }
+.board div { position: relative; }
+.board div::before {
+  content: ""; position: absolute; inset: 0; background: var(--recompensa);
+  opacity: var(--fill, 0);
+}
+.board-wrap { display: grid; grid-template-columns: 15rem 1fr; gap: 1.2rem; align-items: center; }
+@media (max-width: 40rem) { .board-wrap { grid-template-columns: 1fr; } }
+
+/* ---------- exercícios ---------- */
+
+.ex {
+  border: 1px solid var(--rule); border-left: 2px solid var(--recompensa);
+  padding: .95rem 1.1rem; margin: 0 0 .9rem; background: var(--surface);
+}
+.ex .lab {
+  font-family: var(--mono); font-size: .66rem; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--recompensa); display: block; margin-bottom: .35rem;
+}
+.ex p { margin: 0 0 .8rem; }
+.ex .sol { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid var(--rule-soft); }
+.ex .sol[hidden] { display: none; }
+.ex .sol p:last-child { margin-bottom: 0; }
+.ex .sol .res { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 1.15rem; color: var(--recompensa); }
+
+/* ---------- figuras e tabelas ---------- */
+
+figure { margin: 1.3rem 0; }
+figure img {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--rule); background: #fff;
+}
+figcaption { font-family: var(--sans); font-size: .78rem; color: var(--ink-mute); margin-top: .5rem; }
+
+.tri { width: 100%; border-collapse: collapse; margin: 1.2rem 0; }
+.tri th, .tri td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.tri th {
+  font-family: var(--sans); font-size: .7rem; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--ink-mute); font-weight: 600;
+}
+.tri td { font-family: var(--sans); font-size: .85rem; }
+.tri td.p { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--agente); font-size: 1.02rem; }
+.tri td.q { font-family: var(--mono); font-size: .88rem; color: var(--ink-soft); }
+.tbl-scroll { overflow-x: auto; }
+
+.cols2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.2rem; }
+
+/* linha do tempo (história) */
+.tl { border-left: 1px solid var(--rule); padding-left: 1.1rem; margin: 1.2rem 0; }
+.tl .it { position: relative; padding: 0 0 1rem; font-family: var(--sans); font-size: .88rem; }
+.tl .it::before {
+  content: ""; position: absolute; left: -1.42rem; top: .45rem;
+  width: .5rem; height: .5rem; background: var(--agente);
+}
+.tl .it b { font-family: var(--mono); font-size: .8rem; color: var(--agente); margin-right: .5rem; }
+
+/* ============================================================
+   MODO APRESENTAÇÃO
+   ============================================================ */
+
+.hud { display: none; }
+
+:root[data-mode="present"] { font-size: calc(clamp(15px, 1.45vw, 30px) * var(--ps)); }
+
+:root[data-mode="present"] body { overflow: hidden; font-size: 1.12rem; line-height: 1.5; }
+:root[data-mode="present"] .rail { display: none; }
+:root[data-mode="present"] .shell { display: block; }
+:root[data-mode="present"] main { padding: 0; }
+:root[data-mode="present"] section,
+:root[data-mode="present"] .wrap,
+:root[data-mode="present"] .hero { display: contents; }
+
+:root[data-mode="present"] .slide { display: none; }
+:root[data-mode="present"] .slide.on {
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  gap: .7rem; position: fixed; inset: 0;
+  padding: 1.6rem clamp(1rem, 4vw, 4rem) 2.9rem;
+  overflow-y: auto; background: var(--paper);
+}
+:root[data-mode="present"] .defn,
+:root[data-mode="present"] .note,
+:root[data-mode="present"] .ex,
+:root[data-mode="present"] .mais,
+:root[data-mode="present"] blockquote { margin-bottom: 0; }
+:root[data-mode="present"] li { margin-bottom: .5rem; }
+:root[data-mode="present"] .slide.on > * { width: 100%; max-width: 54rem; }
+:root[data-mode="present"] .slide.on > .sec-head { margin: 0 0 .2rem; }
+
+:root[data-mode="present"] h1 { font-size: 3rem; max-width: 22ch; }
+:root[data-mode="present"] h2 { font-size: 2rem; }
+:root[data-mode="present"] h3 { margin-top: 0; }
+:root[data-mode="present"] .dek { font-size: 1.35rem; max-width: 44ch; }
+:root[data-mode="present"] .eq { font-size: 1.6rem; margin: .9rem 0; }
+:root[data-mode="present"] canvas.plot { height: clamp(190px, 34vh, 460px); }
+:root[data-mode="present"] canvas.plot.curto { height: clamp(140px, 22vh, 300px); }
+:root[data-mode="present"] .hero-fig canvas { height: clamp(140px, 24vh, 340px); }
+:root[data-mode="present"] figure img { max-height: 46vh; object-fit: contain; }
+:root[data-mode="present"] .sliders { gap: .35rem; margin-bottom: .6rem; }
+:root[data-mode="present"] .ctl { margin-bottom: .6rem; }
+:root[data-mode="present"] .traj { max-height: 22vh; }
+:root[data-mode="present"] .sec-head { margin: 0 0 1rem; }
+
+:root[data-mode="present"] .hud {
+  display: flex; align-items: center; gap: .7rem;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+  padding: .4rem clamp(.6rem, 2vw, 2rem);
+  background: var(--surface); border-top: 1px solid var(--rule);
+  font-family: var(--sans); font-size: clamp(12px, .55rem, 20px); color: var(--ink-mute);
+}
+.hud .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud .where b { color: var(--ink); font-weight: 600; }
+.hud .count, .hud .zoom {
+  font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: .04em; white-space: nowrap;
+}
+.hud button {
+  font-family: var(--sans); font-size: inherit; padding: .25rem .6rem;
+  border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer;
+}
+.hud button:hover { border-color: var(--ink-mute); }
+.hud .sep { width: 1px; align-self: stretch; background: var(--rule); }
+.hud .bar { position: absolute; left: 0; top: -1px; height: 2px; background: var(--agente); transition: width .18s ease; }
+
+/* ---------- responsivo ---------- */
+
+@media (max-width: 62rem) {
+  .shell { grid-template-columns: 1fr; }
+  .rail { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--rule); padding: 1.5rem; }
+  .rail nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 1.2rem; }
+  .rail-foot { margin-top: 1rem; }
+  .wrap { padding-left: 1.5rem; padding-right: 1.5rem; }
+  .sld { grid-template-columns: 8.5rem 1fr 4.2rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+html { scroll-behavior: smooth; }
+
+/* ---------- somatório e raiz ---------- */
+
+.somat {
+  display: inline-flex; flex-direction: column; align-items: center;
+  vertical-align: middle; line-height: 1; margin: 0 .3em 0 .1em; font-style: normal;
+}
+.somat .lim { font-size: .52em; line-height: 1.25; white-space: nowrap; }
+.somat .sig { font-size: 1.5em; line-height: 1; }
+
+/* O radical e um SVG que estica junto com o radicando: com o glifo √ a ponta
+   nunca encontra a barra de cima quando ha uma fracao embaixo. */
+.raiz { display: inline-flex; align-items: stretch; vertical-align: middle; margin: 0 .12em; }
+.raiz .rad { width: .62em; flex: none; overflow: visible; }
+.raiz .sob { border-top: 1.2px solid currentColor; padding: .16em .3em 0 .14em; }
+
+/* ---------- pseudocódigo ---------- */
+
+.pseudo {
+  font-family: var(--mono); font-size: .82rem; line-height: 1.6;
+  background: var(--surface); border: 1px solid var(--rule);
+  border-left: 2px solid var(--agente);
+  padding: .85rem 1.05rem; margin: 0 0 1.1rem;
+  overflow-x: auto; white-space: pre; color: var(--ink-soft);
+}
+.pseudo { counter-reset: ln; }
+.pseudo .ln { counter-increment: ln; display: inline-block; width: 2.2em; margin-left: -.2em; color: var(--ink-mute); user-select: none; }
+.pseudo .ln::before { content: counter(ln) ":"; }
+.pseudo b { color: var(--agente); font-weight: 600; }
+.pseudo u { color: var(--recompensa); text-decoration: none; }
+.pseudo i { color: var(--ink-mute); font-style: italic; }
+:root[data-mode="present"] .pseudo { font-size: .78rem; margin-bottom: 0; }
+
+/* dica curta abaixo de uma demo */
+.hint { font-family: var(--sans); font-size: .76rem; color: var(--ink-mute); margin: .5rem 0 0; }
+
+/* fichas lado a lado (comparação curta) */
+.fichas { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .8rem; margin: 0 0 1.1rem; }
+.ficha { border: 1px solid var(--rule); border-top: 2px solid var(--ink-mute); background: var(--surface); padding: .7rem .85rem; }
+.ficha .lab {
+  font-family: var(--mono); font-size: .64rem; letter-spacing: .13em; text-transform: uppercase;
+  color: var(--ink-mute); display: block; margin-bottom: .3rem;
+}
+.ficha p { font-family: var(--sans); font-size: .84rem; margin: 0; color: var(--ink-soft); }
+.ficha.age { border-top-color: var(--agente); } .ficha.age .lab { color: var(--agente); }
+.ficha.amb { border-top-color: var(--ambiente); } .ficha.amb .lab { color: var(--ambiente); }
+.ficha.rec { border-top-color: var(--recompensa); } .ficha.rec .lab { color: var(--recompensa); }
+.ficha.ale { border-top-color: var(--alerta); } .ficha.ale .lab { color: var(--alerta); }
+
+
+/* ============================================================
+   COMPONENTES DESTA AULA
+   ============================================================ */
+
+/* ---------- legenda em fichas horizontais ---------- */
+
+.chips { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin-top: .7rem; font-family: var(--sans); font-size: .74rem; color: var(--ink-mute); }
+.chips span::before {
+  content: ""; display: inline-block; width: .62rem; height: .62rem;
+  background: currentColor; margin-right: .35rem;
+}
+.chips .c-age { color: var(--agente); } .chips .c-amb { color: var(--ambiente); }
+.chips .c-rec { color: var(--recompensa); } .chips .c-ale { color: var(--alerta); }
+
+/* ---------- tabela de valores compacta ---------- */
+
+.valtab { width: 100%; border-collapse: collapse; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: .84rem; }
+.valtab th {
+  font-family: var(--sans); font-size: .66rem; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--ink-mute); font-weight: 600; text-align: right; padding: .3rem .5rem; border-bottom: 1px solid var(--rule);
+}
+.valtab th:first-child, .valtab td:first-child { text-align: left; }
+.valtab td { text-align: right; padding: .3rem .5rem; border-bottom: 1px solid var(--rule-soft); }
+.valtab td:first-child { font-family: var(--sans); font-size: .82rem; color: var(--ink-soft); }
+.valtab td.v-age { color: var(--agente); } .valtab td.v-rec { color: var(--recompensa); }
+.valtab tr.best td { color: var(--recompensa); }
+
+/* ---------- código Python ---------- */
+
+.code {
+  font-family: var(--mono); font-size: .8rem; line-height: 1.6;
+  background: var(--surface); border: 1px solid var(--rule);
+  border-left: 2px solid var(--ambiente);
+  padding: .85rem 1.05rem; margin: 0 0 1.1rem;
+  overflow-x: auto; white-space: pre; color: var(--ink-soft); position: relative;
+}
+.code::before {
+  content: attr(data-lang); position: absolute; top: .35rem; right: .6rem;
+  font-size: .6rem; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-mute);
+}
+.code b { color: var(--agente); font-weight: 600; }
+.code u { color: var(--recompensa); text-decoration: none; }
+.code i { color: var(--ink-mute); font-style: italic; }
+.code em { color: var(--ambiente); font-style: normal; }
+:root[data-mode="present"] .code { font-size: .74rem; margin-bottom: 0; }
+
+/* ---------- canvases desta aula ---------- */
+
+canvas.cp { display: block; width: 100%; height: 230px; }
+canvas.opt { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; cursor: crosshair; touch-action: manipulation; }
+canvas.graf { display: block; width: 100%; height: 240px; }
+:root[data-mode="present"] canvas.cp { height: clamp(170px, 30vh, 380px); }
+:root[data-mode="present"] canvas.opt { height: clamp(200px, 40vh, 480px); width: auto; max-width: 100%; margin: 0 auto; }
+:root[data-mode="present"] canvas.graf { height: clamp(180px, 30vh, 360px); }
+
+/* log de chamadas env.step */
+.log {
+  font-family: var(--mono); font-size: .74rem; line-height: 1.7;
+  border: 1px solid var(--rule-soft); background: var(--surface-2);
+  padding: .5rem .7rem; margin-top: .9rem; height: 6.2rem; overflow-y: auto;
+  white-space: pre; color: var(--ink-soft);
+}
+.log .a { color: var(--agente); } .log .r { color: var(--recompensa); }
+.log .s { color: var(--ambiente); } .log .x { color: var(--alerta); }
+:root[data-mode="present"] .log { height: 14vh; }
+
+/* legenda de séries com checkbox */
+.series { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; margin-bottom: .8rem; }
+.series label { font-family: var(--sans); font-size: .8rem; display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; }
+.series label i { display: inline-block; width: .9rem; height: 3px; background: currentColor; }
+
+/* matriz de comparação real × simulação */
+.vs { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; margin: 0 0 1.1rem; }
+@media (max-width: 40rem) { .vs { grid-template-columns: 1fr; } }
+
+/* comparação lado a lado de alvos */
+.alvo { font-family: var(--mono); font-size: .86rem; }
+
+.rotulo-tensor { font-family: var(--mono); font-size: 1.05rem; color: var(--ambiente); }
+
+/* rótulos que carregam símbolo matemático: caixa-alta trocaria γ por Γ */
+.ficha .lab.simb, .readout .k.simb, .note .lab.simb, .defn .lab.simb { text-transform: none; }
+
+/* ============================================================
+   COMPONENTES DESTE MATERIAL
+   ============================================================ */
+figure svg { display: block; width: 100%; height: auto; border: 1px solid var(--rule); background: var(--surface); }
+:root[data-mode="present"] figure svg { max-height: 44vh; }
+.demo-head .h b, .demo-head .h i { font-style: italic; }
+sub, sup { line-height: 0; }
+.hat { position: relative; font-style: italic; }
+.hat::after { content: "^"; position: absolute; left: .12em; top: -.32em; font-size: .85em; font-style: normal; }
+</style>
+
+<div class="shell">
+  <aside class="rail">
+    <div class="rail-brand">
+      <b>PPGI071</b>
+      Aprendizado por Reforço · Material P<sub>1</sub><br>
+      Instituto de Computação · UFAL
+    </div>
+    <nav id="toc">
+      <a href="#motivacao"><span class="n">01</span><span>A tabela não cabe</span></a>
+      <a href="#encaixe"><span class="n">02</span><span>Onde isto se encaixa</span></a>
+      <a href="#ideia"><span class="n">03</span><span>A ideia</span></a>
+      <a href="#formal"><span class="n">04</span><span>Formalização</span></a>
+      <a href="#pseudo"><span class="n">05</span><span>Pseudocódigo</span></a>
+      <a href="#impl"><span class="n">06</span><span>Implementação</span></a>
+      <a href="#experimento"><span class="n">07</span><span>Experimento</span></a>
+      <a href="#limites"><span class="n">08</span><span>Limites</span></a>
+      <a href="#sintese"><span class="n">09</span><span>Síntese e referências</span></a>
+    </nav>
+    <div class="rail-foot">
+      <button class="rail-btn accent" id="presentBtn" type="button">▶ Modo apresentação</button>
+      <button class="rail-btn" id="themeBtn" type="button">Tema: automático</button>
+      <a class="rail-btn" href="../index.html">← Página da disciplina</a>
+      <span>Autoria: Gustavo Domingos</span>
+    </div>
+  </aside>
+
+  <main>
+
+    <!-- ============ CAPA ============ -->
+    <header class="hero">
+      <div class="wrap">
+        <div class="slide" data-sec="Abertura">
+          <div>
+            <div class="eyebrow">Material P<sub>1</sub> · DQN: <i>replay buffer</i> e rede-alvo</div>
+            <h1>O Q-learning com uma <em>rede</em> no lugar da tabela</h1>
+            <p class="dek">
+              Nas aulas anteriores, <span class="v">q</span>(<span class="v">s</span>, <span class="v">a</span>)
+              era uma tabela. No CartPole o estado tem quatro números reais, e a tabela não existe.
+              Trocá-la por uma rede neural quebra duas hipóteses do aprendizado supervisionado; duas
+              peças simples, o <i>replay buffer</i> e a rede-alvo, consertam o estrago.
+            </p>
+          </div>
+          <div class="hero-fig">
+            <canvas id="heroCanvas" aria-label="Um carrinho num trilho equilibra um mastro; setas indicam a força aplicada pelo agente a cada passo, e um contador soma a recompensa até o mastro cair e o episódio recomeçar"></canvas>
+            <div class="hero-cap">
+              <span class="k-amb">o ambiente (CartPole-v1)</span>
+              <span class="k-age">a ação: empurrar à esquerda ou à direita</span>
+              <span class="k-rec">+1 por passo em pé</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- ============ 01 ============ -->
+    <section id="motivacao">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 01 · A tabela não cabe">
+          <div class="sec-head">
+            <span class="n">§ 01</span>
+            <h2>Quando o espaço de estados não cabe numa tabela</h2>
+            <span class="sub">Motivação: o que as aulas 01 a 03 não resolvem</span>
+          </div>
+          <p>Nas aulas 01 a 03, <span class="v">q<sub>π</sub></span>(<span class="v">s</span>, <span class="v">a</span>)
+          era uma tabela com uma linha por estado e uma coluna por ação. Isso funciona quando
+          <span class="v">𝒮</span> é pequeno e discreto. No CartPole, o estado é
+          <span class="v">S<sub>t</sub></span> ∈ ℝ⁴: posição e velocidade do carrinho, ângulo e
+          velocidade angular do mastro.</p>
+          <div class="note problema">
+            <span class="lab">⚠️ O problema</span>
+            <p>Há infinitos estados, e o agente <strong>nunca visita o mesmo estado duas
+            vezes</strong>. Uma tabela não tem como existir.</p>
+          </div>
+          <p>Discretizar o espaço seria uma saída, mas o número de células cresce
+          exponencialmente com a dimensão. A calculadora do próximo slide mostra o tamanho.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 01 · A tabela não cabe">
+          <div class="demo">
+            <div class="demo-head">
+              <span class="t">A tabela de Q em escala</span>
+              <span class="h">células = (níveis por variável)<sup>nº de variáveis</sup> × ações</span>
+            </div>
+            <div class="demo-body">
+              <div class="ctl">
+                <div class="seg" id="tbSeg">
+                  <button type="button" data-k="cp" aria-pressed="true">CartPole (4 variáveis, 2 ações)</button>
+                  <button type="button" data-k="atari" aria-pressed="false">Atari (84×84 pixels, 6 ações)</button>
+                </div>
+              </div>
+              <div class="sliders" id="tbSliders">
+                <div class="sld">
+                  <label for="tbN">níveis por variável</label>
+                  <input type="range" id="tbN" min="2" max="100" step="1" value="10">
+                  <output id="tbNOut"></output>
+                </div>
+              </div>
+              <div class="readout">
+                <div><span class="k">células na tabela</span><span class="val rec" id="tbCel"></span></div>
+                <div><span class="k">memória (float32)</span><span class="val amb" id="tbMem"></span></div>
+                <div><span class="k">visitas por célula em 30 000 passos</span><span class="val ale" id="tbVis"></span></div>
+              </div>
+              <div class="verdict ok" id="tbMsg"></div>
+            </div>
+          </div>
+          <p class="hint">Atari: um quadro em tons de cinza, 256 níveis por pixel. O número de átomos no universo observável é da ordem de 10⁸⁰.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 01 · A tabela não cabe">
+          <h3>A saída: tratar como regressão</h3>
+          <p>Em vez de guardar um valor para cada par (estado, ação), treina-se uma <strong>função
+          não linear</strong>, normalmente uma rede neural, que recebe o estado e estima o valor
+          <span class="v">q</span>. Duas vantagens vêm junto:</p>
+          <ul>
+            <li><strong>Generalização.</strong> Estados parecidos recebem valores parecidos. Aprender sobre <span class="v">s</span> informa sobre os vizinhos de <span class="v">s</span>.</li>
+            <li><strong>Entradas complexas.</strong> A abordagem funciona até com imagens de tela, como nos jogos de Atari.</li>
+          </ul>
+          <figure>
+            <svg viewBox="0 0 640 230" role="img" aria-label="Rede 4, 128, 128, 2: as quatro componentes do estado entram, duas camadas ocultas com ReLU, duas saídas: q chapéu de s e esquerda, q chapéu de s e direita">
+              <g stroke="var(--rule)" stroke-width="1" fill="none">
+                <path d="M130 55L270 40M130 55L270 90M130 55L270 140M130 55L270 190"/>
+                <path d="M130 100L270 40M130 100L270 90M130 100L270 140M130 100L270 190"/>
+                <path d="M130 145L270 40M130 145L270 90M130 145L270 140M130 145L270 190"/>
+                <path d="M130 190L270 40M130 190L270 90M130 190L270 140M130 190L270 190"/>
+                <path d="M290 40L430 40M290 40L430 90M290 40L430 140M290 40L430 190"/>
+                <path d="M290 90L430 40M290 90L430 90M290 90L430 140M290 90L430 190"/>
+                <path d="M290 140L430 40M290 140L430 90M290 140L430 140M290 140L430 190"/>
+                <path d="M290 190L430 40M290 190L430 90M290 190L430 140M290 190L430 190"/>
+                <path d="M450 40L560 80M450 90L560 80M450 140L560 80M450 190L560 80"/>
+                <path d="M450 40L560 150M450 90L560 150M450 140L560 150M450 190L560 150"/>
+              </g>
+              <g fill="var(--ambiente)">
+                <circle cx="120" cy="55" r="9"/><circle cx="120" cy="100" r="9"/><circle cx="120" cy="145" r="9"/><circle cx="120" cy="190" r="9"/>
+              </g>
+              <g fill="var(--surface)" stroke="var(--ink-mute)" stroke-width="1.5">
+                <circle cx="280" cy="40" r="9"/><circle cx="280" cy="90" r="9"/><circle cx="280" cy="140" r="9"/><circle cx="280" cy="190" r="9"/>
+                <circle cx="440" cy="40" r="9"/><circle cx="440" cy="90" r="9"/><circle cx="440" cy="140" r="9"/><circle cx="440" cy="190" r="9"/>
+              </g>
+              <g fill="var(--recompensa)">
+                <circle cx="570" cy="80" r="9"/><circle cx="570" cy="150" r="9"/>
+              </g>
+              <g font-family="var(--mono)" font-size="11" fill="var(--ink-soft)">
+                <text x="8" y="59">posição</text><text x="8" y="104">veloc.</text><text x="8" y="149">ângulo</text><text x="8" y="194">vel. ang.</text>
+                <text x="590" y="84" fill="var(--recompensa)">q̂(S, esq., w)</text><text x="590" y="154" fill="var(--recompensa)">q̂(S, dir., w)</text>
+              </g>
+              <g font-family="var(--sans)" font-size="11" fill="var(--ink-mute)" text-anchor="middle">
+                <text x="120" y="222">S<tspan dy="3" font-size="8">t</tspan><tspan dy="-3"> ∈ ℝ⁴</tspan></text>
+                <text x="280" y="222">128 · ReLU</text>
+                <text x="440" y="222">128 · ReLU</text>
+                <text x="570" y="222">uma saída por ação</text>
+              </g>
+            </svg>
+            <figcaption>A topologia 4 → 128 → 128 → 2, na notação da disciplina. Uma única passada devolve <i class="hat">q</i>(<i>s</i>, <i>a</i>, <b>w</b>) para <strong>todas</strong> as ações.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 02 ============ -->
+    <section id="encaixe">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 02 · Onde isto se encaixa">
+          <div class="sec-head">
+            <span class="n">§ 02</span>
+            <h2>Onde isto se encaixa na disciplina</h2>
+            <span class="sub">Classificação: cinco perguntas, cinco respostas com justificativa</span>
+          </div>
+          <div class="tbl-scroll">
+            <table class="tri">
+              <thead><tr><th>Eixo</th><th>Resposta</th><th>Justificativa</th></tr></thead>
+              <tbody>
+                <tr><td><strong>Tabular × aproximação</strong></td><td>aproximação</td><td><span class="v">q</span> é uma rede, não uma tabela</td></tr>
+                <tr><td><strong><i>Model-free</i> × <i>model-based</i></strong></td><td><i>model-free</i></td><td>nunca estimamos <span class="v">p</span>(<span class="v">s′</span>, <span class="v">r</span> | <span class="v">s</span>, <span class="v">a</span>); só aprendemos <span class="v">Q</span></td></tr>
+                <tr><td><strong><i>On-policy</i> × <i>off-policy</i></strong></td><td><i>off-policy</i></td><td>o alvo usa max<sub>a′</sub> (política gulosa), mas os dados vêm de uma política ε-gulosa, e de versões antigas dela (<i>replay buffer</i>)</td></tr>
+                <tr><td><strong>Predição × controle</strong></td><td>controle</td><td>queremos a política, não só avaliar uma dada</td></tr>
+                <tr><td><strong>Episódica × contínua</strong></td><td>episódica</td><td>o CartPole termina; por isso o <code>done</code> aparece no alvo</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 02 · Genealogia">
+          <h3>Genealogia: de quem o DQN descende</h3>
+          <p>O DQN descende do <strong>Q-learning</strong>. A ideia é a mesma: atualizar uma
+          estimativa a partir de outra estimativa, usando a Equação de Bellman como regra de
+          atualização. O que muda é que a atualização passa a lidar com muitos estados. Uma regra
+          embaixo da outra:</p>
+          <div class="note">
+            <span class="lab">Q-learning (tabular)</span>
+            <p style="margin-bottom:.4rem"><i>nova estimativa = estimativa antiga + taxa de aprendizado × (alvo − estimativa antiga)</i></p>
+            <div class="eq" style="margin:.3rem 0">
+              <span class="v">Q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">A<sub>t</sub></span>) ← <span class="v">Q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">A<sub>t</sub></span>) + α [ <span class="v">R<sub>t+1</sub></span> + γ max<sub><span class="v">a′</span></sub> <span class="v">Q</span>(<span class="v">S<sub>t+1</sub></span>, <span class="v">a′</span>) − <span class="v">Q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">A<sub>t</sub></span>) ]
+            </div>
+          </div>
+          <div class="defn">
+            <span class="lab">DQN</span>
+            <p style="margin-bottom:.4rem"><i>novos pesos = pesos antigos + taxa de aprendizado × (alvo − previsão) × direção que aumenta a previsão</i></p>
+            <div class="eq" style="margin:.3rem 0">
+              <b class="v">w</b> ← <b class="v">w</b> + α [ <span class="op-rec"><span class="v">R<sub>t+1</sub></span> + γ max<sub><span class="v">a′</span></sub> <span class="v hat">q</span>(<span class="v">S<sub>t+1</sub></span>, <span class="v">a′</span>, <b class="v">w</b><sup>−</sup>)</span> − <span class="v hat">q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">A<sub>t</sub></span>, <b class="v">w</b>) ] ∇<sub><b class="v">w</b></sub> <span class="v hat">q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">A<sub>t</sub></span>, <b class="v">w</b>)
+              <small>o termo em âmbar é o alvo <span class="v">y</span></small>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 02 · Genealogia">
+          <h3>O que muda, em três pontos</h3>
+          <div class="fichas">
+            <div class="ficha amb">
+              <span class="lab">1 · Representação do valor</span>
+              <p>A entrada <span class="v">Q</span>(<span class="v">s</span>, <span class="v">a</span>) da tabela vira
+              <span class="v hat">q</span>(<span class="v">s</span>, <span class="v">a</span>, <b class="v">w</b>), e “atualizar a entrada” vira “dar um passo de gradiente nos pesos”.</p>
+            </div>
+            <div class="ficha rec">
+              <span class="lab">2 · Alvo</span>
+              <p>O <span class="v hat">q</span> dentro do max usa pesos <strong>congelados</strong> <b class="v">w</b><sup>−</sup> (a rede-alvo), e não os pesos que estão sendo treinados.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">3 · Origem das transições</span>
+              <p>Em vez de usar a transição que acabou de acontecer, sorteamos um <strong>lote</strong> do <i>replay buffer</i>.</p>
+            </div>
+          </div>
+          <div class="defn rec">
+            <span class="lab">Sem os pontos 2 e 3</span>
+            <p>O que sobra é o Q-learning com uma rede no lugar da tabela. Esse é o método que o
+            experimento do § 07 compara com o DQN completo.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 02 · Tabela de símbolos">
+          <h3>Tabela de símbolos</h3>
+          <p>O texto e o código usam os símbolos da disciplina (Sutton &amp; Barto). O Lapan usa outros:</p>
+          <div class="tbl-scroll">
+            <table class="tri">
+              <thead><tr><th>Lapan</th><th>Neste material</th><th>O que é</th></tr></thead>
+              <tbody>
+                <tr><td class="q"><i>s, a, r, s′</i></td><td class="p"><i>S<sub>t</sub>, A<sub>t</sub>, R<sub>t+1</sub>, S<sub>t+1</sub></i></td><td>transição; <i>R<sub>t+1</sub></i> resulta de <i>A<sub>t</sub></i></td></tr>
+                <tr><td class="q"><i>Q</i>(<i>s, a</i>; θ)</td><td class="p"><i class="hat">q</i>(<i>s, a,</i> <b>w</b>)</td><td>rede com pesos <b>w</b> (no código, <code>Q</code>)</td></tr>
+                <tr><td class="q">θ<sup>−</sup></td><td class="p"><b>w</b><sup>−</sup></td><td>pesos da rede-alvo</td></tr>
+                <tr><td class="q"><i>D</i></td><td class="p"><code>buffer</code></td><td><i>replay buffer</i></td></tr>
+                <tr><td class="q">ε</td><td class="p">ε</td><td>probabilidade de ação aleatória</td></tr>
+                <tr><td class="q"><code>done</code></td><td class="p"><i>d</i> ∈ {0, 1}</td><td>1 se <i>S<sub>t+1</sub></i> é terminal</td></tr>
+                <tr><td class="q">ℒ(θ)</td><td class="p">ℒ(<b>w</b>)</td><td>perda do lote</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 02 · Hipóteses">
+          <h3>Hipóteses: o que o método assume</h3>
+          <p>E o que acontece quando cada uma cai, tomando o CartPole como referência:</p>
+          <div class="fichas">
+            <div class="ficha amb">
+              <span class="lab">Estado markoviano</span>
+              <p>Se <span class="v">S<sub>t</sub></span> não contém a velocidade (só a posição), a rede não distingue estados que pedem ações opostas. Por isso o DQN de Atari empilha 4 quadros.</p>
+            </div>
+            <div class="ficha ale">
+              <span class="lab">Amostras quase i.i.d.</span>
+              <p>É a hipótese do gradiente estocástico. Em RL, <span class="v">S<sub>t+1</sub></span> é vizinho de <span class="v">S<sub>t</sub></span>. Sem o <i>buffer</i>, a rede se ajusta ao trecho recente e esquece o resto.</p>
+            </div>
+            <div class="ficha rec">
+              <span class="lab">Alvo quase estacionário</span>
+              <p>O alvo <span class="v">y</span> depende de <b class="v">w</b>, que muda a cada passo. Sem a rede-alvo, perseguimos um alvo que se move a cada passo que damos.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">Ações discretas e poucas</span>
+              <p>O max<sub>a′</sub> é uma enumeração: a rede calcula <span class="v hat">q</span> de cada ação e pega a maior. Isso falha com ações contínuas, como força em [−1, 1].</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 03 ============ -->
+    <section id="ideia">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 03 · A ideia">
+          <div class="sec-head">
+            <span class="n">§ 03</span>
+            <h2>A ideia: dois problemas, duas peças</h2>
+            <span class="sub">Em palavras, antes de qualquer equação</span>
+          </div>
+          <p>Em problemas com estados contínuos ou grandes, queremos substituir a tabela do
+          Q-learning por uma função que estima <span class="v">q</span>(<span class="v">s</span>, <span class="v">a</span>)
+          a partir do estado. Ao invés de preencher uma planilha, otimizamos uma função que
+          <strong>calcula</strong> <span class="v">q</span> para cada <span class="v">a</span>, dado um <span class="v">s</span>.</p>
+          <p>Treinar essa função com os dados do próprio agente cria dois problemas:</p>
+          <div class="vs">
+            <div class="ficha rec">
+              <span class="lab">1 · O alvo muda a cada passo</span>
+              <p>O “gabarito” <span class="v">y</span> é calculado com a própria rede. Cada passo de gradiente muda o gabarito do passo seguinte.<br><br>
+              <strong>Solução: a rede-alvo.</strong> Congelar uma cópia da rede por um tempo e usá-la só para calcular <span class="v">y</span>.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">2 · As experiências vêm em ordem</span>
+              <p>Os exemplos vêm de momentos seguidos no tempo. O modelo fica enviesado com o trecho atual e esquece dos anteriores.<br><br>
+              <strong>Solução: o <i>replay buffer</i>.</strong> Guardar as transições e sortear lotes aleatórios: as experiências de cada passo ficam diversificadas.</p>
+            </div>
+          </div>
+          <div class="defn rec">
+            <span class="lab">A ideia central</span>
+            <p>O DQN é o Q-learning com a tabela trocada por uma rede neural. O <i>replay buffer</i>
+            restaura a hipótese de amostras independentes; a rede-alvo restaura a hipótese de alvo fixo.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 03 · Replay buffer">
+          <h3>Problema 2 na prática: seguir a trajetória × sortear do <i>buffer</i></h3>
+          <div class="demo">
+            <div class="demo-head">
+              <span class="t">Regressão em ordem × com <i>replay</i></span>
+              <span class="h">um polinômio de grau 5 aprende <span class="v">q</span>(<span class="v">s</span>) por gradiente estocástico</span>
+            </div>
+            <div class="demo-body">
+              <div class="ctl">
+                <div class="seg" id="rpSeg">
+                  <button type="button" data-k="seq" aria-pressed="true">lote = últimas transições (sem <i>replay</i>)</button>
+                  <button type="button" data-k="rep" aria-pressed="false">lote sorteado do <i>buffer</i></button>
+                </div>
+                <button class="b primary" type="button" id="rpRun">Rodar</button>
+                <button class="b" type="button" id="rpReset">Recomeçar</button>
+              </div>
+              <div class="sliders">
+                <div class="sld">
+                  <label for="rpLr">passo α</label>
+                  <input type="range" id="rpLr" min="0.05" max="0.6" step="0.01" value="0.25">
+                  <output id="rpLrOut"></output>
+                </div>
+              </div>
+              <canvas class="plot" id="rpCanvas" aria-label="Curva verdadeira de q em função do estado, curva ajustada pelo polinômio e os pontos do lote atual"></canvas>
+              <div class="chips"><span class="c-amb">q(s) verdadeira</span><span class="c-age">ajuste atual</span><span class="c-rec">lote do passo</span></div>
+              <div class="readout">
+                <div><span class="k">passo</span><span class="val" id="rpT"></span></div>
+                <div><span class="k">erro quadrático médio</span><span class="val age" id="rpErr"></span></div>
+                <div><span class="k">pior erro nos últimos 300 passos</span><span class="val ale" id="rpMax"></span></div>
+              </div>
+            </div>
+          </div>
+          <p class="hint">Ilustração com um polinômio, não com uma rede: o mecanismo é o mesmo. O “estado” passeia de −1 a 1 e volta, com ruído, como o carrinho. O <i>buffer</i> guarda as últimas 300 transições e cada lote tem 8.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 03 · Replay buffer">
+          <h3>Como o <i>buffer</i> entra no laço</h3>
+          <figure>
+            <svg viewBox="0 0 660 190" role="img" aria-label="O agente age no ambiente; cada transição é guardada no buffer; do buffer sai um lote sorteado que treina a rede q chapéu com pesos w; a cada C passos os pesos são copiados para a rede-alvo">
+              <defs>
+                <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--ink-mute)"/></marker>
+              </defs>
+              <g stroke="var(--ink-mute)" stroke-width="1.5" fill="none" marker-end="url(#ah)">
+                <path d="M130 55H190"/><path d="M290 55H340"/><path d="M440 55H490"/>
+                <path d="M550 80V120" /><path d="M490 150H440" stroke-dasharray="4 4"/>
+              </g>
+              <g font-family="var(--sans)" font-size="12" text-anchor="middle">
+                <rect x="20" y="30" width="110" height="50" fill="var(--ambiente-bg)" stroke="var(--ambiente)"/>
+                <text x="75" y="52" fill="var(--ambiente)">ambiente</text><text x="75" y="68" fill="var(--ink-mute)" font-size="10">env.step(A)</text>
+                <rect x="190" y="30" width="100" height="50" fill="var(--agente-bg)" stroke="var(--agente)"/>
+                <text x="240" y="52" fill="var(--agente)">agente</text><text x="240" y="68" fill="var(--ink-mute)" font-size="10">ε-guloso em q̂(S,·,w)</text>
+                <rect x="340" y="30" width="100" height="50" fill="var(--recompensa-bg)" stroke="var(--recompensa)"/>
+                <text x="390" y="52" fill="var(--recompensa)">buffer</text><text x="390" y="68" fill="var(--ink-mute)" font-size="10">últimas N transições</text>
+                <rect x="490" y="30" width="120" height="50" fill="var(--surface)" stroke="var(--ink-mute)"/>
+                <text x="550" y="52" fill="var(--ink)">lote de B</text><text x="550" y="68" fill="var(--ink-mute)" font-size="10">sorteio uniforme</text>
+                <rect x="490" y="120" width="120" height="60" fill="var(--agente-bg)" stroke="var(--agente)"/>
+                <text x="550" y="142" fill="var(--agente)">q̂(·,·,w)</text><text x="550" y="158" fill="var(--ink-mute)" font-size="10">passo de gradiente</text><text x="550" y="172" fill="var(--ink-mute)" font-size="10">em (S, A, y)</text>
+                <rect x="320" y="125" width="120" height="50" fill="var(--recompensa-bg)" stroke="var(--recompensa)" stroke-dasharray="4 3"/>
+                <text x="380" y="147" fill="var(--recompensa)">rede-alvo w⁻</text><text x="380" y="163" fill="var(--ink-mute)" font-size="10">calcula y; copia a cada C</text>
+              </g>
+              <g font-family="var(--mono)" font-size="10" fill="var(--ink-mute)" text-anchor="middle">
+                <text x="160" y="46">A</text><text x="315" y="24" font-size="8">(S,A,R′,S′,d)</text><text x="465" y="46">amostra</text>
+              </g>
+            </svg>
+            <figcaption>O fluxo de dados de um passo. As transições entram em ordem; o treino as consome fora de ordem. A rede-alvo só calcula <i>y</i>.</figcaption>
+          </figure>
+          <p>As três linhas de cada transição guardada, <code>(S, A, R′, S′, d)</code>, são tudo o que o
+          treino precisa. Quando o <i>buffer</i> enche, as transições mais antigas saem.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 03 · Rede-alvo">
+          <h3>Problema 1 na prática: o alvo parado entre cópias</h3>
+          <div class="demo">
+            <div class="demo-head">
+              <span class="t">O que a cópia congela</span>
+              <span class="h">ilustração: um peso que evolui a cada passo e sua cópia <b class="v">w</b><sup>−</sup></span>
+            </div>
+            <div class="demo-body">
+              <div class="sliders">
+                <div class="sld">
+                  <label for="raC">período de cópia <span class="v">C</span></label>
+                  <input type="range" id="raC" min="1" max="200" step="1" value="50">
+                  <output id="raCOut"></output>
+                </div>
+              </div>
+              <canvas class="plot curto" id="raCanvas" aria-label="Curva de um peso w ao longo dos passos e a curva em degraus da sua cópia w menos, atualizada a cada C passos"></canvas>
+              <div class="chips"><span class="c-age">w (rede que treina)</span><span class="c-rec">w⁻ (rede-alvo)</span></div>
+              <div class="verdict ok" id="raMsg"></div>
+            </div>
+          </div>
+          <p>Entre as cópias, <span class="v">y</span> é uma função fixa de (<span class="v">R<sub>t+1</sub></span>, <span class="v">S<sub>t+1</sub></span>):
+          a regressão tem um alvo estacionário por <span class="v">C</span> passos. O preço é que o valor
+          se propaga mais devagar.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 03 · O preço">
+          <div class="fichas">
+            <div class="ficha rec">
+              <span class="lab">Preço da rede-alvo</span>
+              <p>O aprendizado propaga mais devagar: a informação nova só aparece em <span class="v">y</span> na próxima cópia.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">Preço do <i>buffer</i></span>
+              <p>Usa memória e traz dados “velhos”, gerados por uma política que já mudou. Isso só é permitido porque o método é <i>off-policy</i>.</p>
+            </div>
+          </div>
+          <div class="note">
+            <span class="lab">Ligação com a aula 04</span>
+            <p>A aula 04 já mostrava que o alvo em Deep RL se move e que isso torna o treino menos
+            estável que o supervisionado. A rede-alvo e o <i>replay</i> são as duas respostas
+            padrão para esses dois problemas.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 04 ============ -->
+    <section id="formal">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 04 · Formalização">
+          <div class="sec-head">
+            <span class="n">§ 04</span>
+            <h2>Formalização, passo a passo</h2>
+            <span class="sub">Da equação de Bellman ao passo de gradiente</span>
+          </div>
+          <p><strong>Ponto de partida.</strong> A equação de otimalidade de Bellman para
+          <span class="v">q<sub>*</sub></span> diz que o valor ótimo de (<span class="v">s</span>, <span class="v">a</span>) é a recompensa
+          esperada mais o desconto vezes o melhor valor do estado seguinte:</p>
+          <div class="eq">
+            <span class="v">q<sub>*</sub></span>(<span class="v">s</span>, <span class="v">a</span>) = 𝔼[ <span class="v">R<sub>t+1</sub></span> + γ max<sub><span class="v">a′</span></sub> <span class="v">q<sub>*</sub></span>(<span class="v">S<sub>t+1</sub></span>, <span class="v">a′</span>) | <span class="v">S<sub>t</sub></span> = <span class="v">s</span>, <span class="v">A<sub>t</sub></span> = <span class="v">a</span> ]
+          </div>
+          <p>O Q-learning tabular transforma essa igualdade em regra de atualização: aproxima o
+          lado direito por <strong>uma amostra</strong> e anda um passo α em direção a ela.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 04 · O alvo">
+          <h3>Com aproximação: o alvo <span class="v">y</span></h3>
+          <p>Queremos <span class="v hat">q</span>(<span class="v">s</span>, <span class="v">a</span>, <b class="v">w</b>) ≈ <span class="v">q<sub>*</sub></span>(<span class="v">s</span>, <span class="v">a</span>).
+          Chamamos de <strong>alvo</strong> a amostra do lado direito da equação de Bellman:</p>
+          <div class="eq">
+            <span class="v">y</span> = <span class="v">R<sub>t+1</sub></span> + γ (1 − <span class="v">d</span>) max<sub><span class="v">a′</span></sub> <span class="v hat">q</span>(<span class="v">S<sub>t+1</sub></span>, <span class="v">a′</span>, <b class="v">w</b><sup>−</sup>)
+          </div>
+          <p><span class="v">d</span> é um indicador guardado com cada transição:
+          <span class="v">d</span> = 1 se <span class="v">S<sub>t+1</sub></span> é um estado <strong>terminal</strong>
+          (o episódio acabou de verdade, por exemplo o pêndulo caiu), e <span class="v">d</span> = 0 caso contrário.
+          O fator (1 − <span class="v">d</span>) funciona como um interruptor:</p>
+          <ul>
+            <li><span class="v">d</span> = 0: (1 − <span class="v">d</span>) = 1, e o alvo é <span class="v">R<sub>t+1</sub></span> + γ max<sub><span class="v">a′</span></sub> <span class="v hat">q</span>(…): recompensa mais o valor estimado do futuro.</li>
+            <li><span class="v">d</span> = 1: (1 − <span class="v">d</span>) = 0, e o alvo vira só <span class="v">R<sub>t+1</sub></span>: não há futuro a somar.</li>
+          </ul>
+          <div class="note problema">
+            <span class="lab">⚠️ Por que o fator importa</span>
+            <p>Num estado terminal não há ações nem recompensas depois, então o valor do que vem a seguir é 0.
+            Sem o fator, a rede somaria γ max <span class="v hat">q</span>(<span class="v">S<sub>t+1</sub></span>, ·) sobre um estado
+            que não tem futuro, e esse valor inventado seria propagado para trás pelo <i>bootstrapping</i>.
+            Esquecê-lo é um erro clássico, e faz o agente superestimar o valor dos estados finais.
+            Atenção: <span class="v">d</span> marca só o término real (<code>terminated</code>); o corte por limite de
+            tempo (<code>truncated</code>) <strong>não</strong> é terminal, pois o estado ainda tem futuro.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 04 · A perda">
+          <h3>A perda sobre um lote</h3>
+          <p>Como em regressão, minimizamos o erro quadrático médio sobre um lote de
+          <span class="v">B</span> transições sorteadas do <i>buffer</i>:</p>
+          <div class="eq">
+            ℒ(<b class="v">w</b>) = <span class="frac"><span>1</span><span><span class="v">B</span></span></span>
+            <span class="somat"><span class="lim"><span class="v">B</span></span><span class="sig">∑</span><span class="lim"><span class="v">i</span> = 1</span></span>
+            ( <span class="v">y<sub>i</sub></span> − <span class="v hat">q</span>(<span class="v">s<sub>i</sub></span>, <span class="v">a<sub>i</sub></span>, <b class="v">w</b>) )²
+          </div>
+          <div class="defn rec">
+            <span class="lab">Por que é “semi”-gradiente</span>
+            <p>O gradiente de ℒ <strong>não</strong> passa por <span class="v">y</span>. Tratamos <span class="v">y</span>
+            como constante, e é isso que a rede-alvo torna natural: <span class="v">y</span> depende de
+            <b class="v">w</b><sup>−</sup>, que não é a variável de otimização. O resultado é a atualização do
+            DQN vista na genealogia, em forma de lote.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 04 · Rede-alvo e política">
+          <h3>Rede-alvo e política de comportamento</h3>
+          <p><strong>Rede-alvo.</strong> A cada <span class="v">C</span> passos copiamos
+          <b class="v">w</b><sup>−</sup> ← <b class="v">w</b>. Entre as cópias, <span class="v">y</span> é uma função fixa de
+          (<span class="v">R<sub>t+1</sub></span>, <span class="v">S<sub>t+1</sub></span>).</p>
+          <p><strong>Política de comportamento.</strong> Os dados vêm de uma política ε-gulosa em
+          relação a <span class="v hat">q</span>(·, ·, <b class="v">w</b>), o mesmo ε-<i>greedy</i> da aula 02:</p>
+          <div class="eq">
+            <span class="v">A<sub>t</sub></span> =
+            <span style="display:inline-block;vertical-align:middle;text-align:left;font-size:.8em;line-height:1.5">
+              ação aleatória &nbsp;&nbsp; com probabilidade ε<br>
+              arg max<sub><span class="v">a</span></sub> <span class="v hat">q</span>(<span class="v">S<sub>t</sub></span>, <span class="v">a</span>, <b class="v">w</b>) &nbsp;&nbsp; caso contrário
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05 ============ -->
+    <section id="pseudo">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 05 · Pseudocódigo">
+          <div class="sec-head">
+            <span class="n">§ 05</span>
+            <h2>Pseudocódigo</h2>
+            <span class="sub">No estilo do Sutton &amp; Barto, com os símbolos do glossário</span>
+          </div>
+<div class="pseudo"><b>DQN com replay buffer e rede-alvo</b>, estimando q<sub>*</sub>
+
+<span class="ln"></span>Parâmetros: α, γ, ε (decai de ε₀ a ε<sub>min</sub>), <u>B</u> (lote), <u>N</u> (capacidade do buffer),
+<span class="ln"></span>            <u>C</u> (período de cópia), <u>L</u> (mínimo para treinar)
+<span class="ln"></span>Inicializar pesos <b>w</b> de q̂(s, a, <b>w</b>) arbitrariamente; <b>w</b>⁻ ← <b>w</b>
+<span class="ln"></span>Inicializar buffer vazio com capacidade <u>N</u>
+
+<span class="ln"></span><b>Repetir</b> (para cada episódio):
+<span class="ln"></span>    S ← estado inicial
+<span class="ln"></span>    <b>Repetir</b> (para cada passo do episódio):
+<span class="ln"></span>        A ← ε-guloso em relação a q̂(S, ·, <b>w</b>)
+<span class="ln"></span>        Executar A; observar R′, S′, d      <i>(R′ é R<sub>t+1</sub>; d = 1 se S′ é terminal)</i>
+<span class="ln"></span>        Guardar (S, A, R′, S′, d) no buffer
+<span class="ln"></span>        S ← S′
+<span class="ln"></span>        <b>Se</b> |buffer| ≥ <u>L</u>:
+<span class="ln"></span>            Sortear lote {(S<sub>i</sub>, A<sub>i</sub>, R′<sub>i</sub>, S′<sub>i</sub>, d<sub>i</sub>)} de tamanho <u>B</u> do buffer
+<span class="ln"></span>            y<sub>i</sub> ← R′<sub>i</sub> + γ (1 − d<sub>i</sub>) max<sub>a′</sub> q̂(S′<sub>i</sub>, a′, <b>w</b>⁻)
+<span class="ln"></span>            <b>w</b> ← <b>w</b> + α · (1/<u>B</u>) Σ<sub>i</sub> [y<sub>i</sub> − q̂(S<sub>i</sub>, A<sub>i</sub>, <b>w</b>)] ∇<sub><b>w</b></sub> q̂(S<sub>i</sub>, A<sub>i</sub>, <b>w</b>)
+<span class="ln"></span>        A cada <u>C</u> passos: <b>w</b>⁻ ← <b>w</b>
+<span class="ln"></span>    <b>até</b> S ser terminal</div>
+          <div class="note">
+            <span class="lab">Uma escolha do laço</span>
+            <p>O laço acima mistura “agir” e “treinar” um passo de cada. Essa é a escolha do Lapan
+            (cap. 6).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 06 ============ -->
+    <section id="impl">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 06 · Implementação">
+          <div class="sec-head">
+            <span class="n">§ 06</span>
+            <h2>O que o pseudocódigo esconde</h2>
+            <span class="sub">Os padrões de <code>scripts/dqn.py</code>, no CartPole-v1</span>
+          </div>
+          <div class="cols2">
+            <div class="tbl-scroll">
+              <table class="tri">
+                <thead><tr><th>Hiperparâmetro</th><th>Valor</th><th>Símbolo</th></tr></thead>
+                <tbody>
+                  <tr><td>passos de interação</td><td class="q">30 000</td><td></td></tr>
+                  <tr><td>desconto</td><td class="q">0,99</td><td>γ</td></tr>
+                  <tr><td>passo de aprendizado</td><td class="q">10⁻³ (Adam)</td><td>α</td></tr>
+                  <tr><td>tamanho do lote</td><td class="q">64</td><td><i>B</i></td></tr>
+                  <tr><td>capacidade do <i>buffer</i></td><td class="q">10 000</td><td><i>N</i></td></tr>
+                  <tr><td>mínimo para treinar</td><td class="q">1 000 transições</td><td><i>L</i></td></tr>
+                  <tr><td>período de cópia</td><td class="q">100 passos</td><td><i>C</i></td></tr>
+                  <tr><td>ε</td><td class="q">1,0 → 0,05 em 10 000 passos</td><td></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <ul>
+                <li><strong>Rede.</strong> Perceptron 4 → 128 → 128 → 2 com ReLU. Uma passada devolve <span class="v hat">q</span> de todas as ações: o max<sub>a′</sub> custa uma passada, e não |𝒜|.</li>
+                <li><strong><i>Buffer</i>.</strong> Uma <code>collections.deque(maxlen=N)</code> e sorteio uniforme sem reposição dentro do lote.</li>
+                <li><strong><i>Warm-up</i>.</strong> Só treinamos depois de <span class="v">L</span> transições; antes disso o lote repetiria as mesmas poucas amostras.</li>
+                <li><strong>ε.</strong> Decai linearmente. Se decair rápido demais, o agente passa a explorar só o que já “acha” bom.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 06 · Implementação">
+          <h3>O passo de treino em PyTorch</h3>
+          <div class="code" data-lang="python">S, A, R, S_prox, d = (np.array(x) <b>for</b> x <b>in</b> zip(*amostra))   <i># lote do buffer</i>
+...
+<b>with</b> torch.no_grad():                                <i># semi-gradiente: y é constante</i>
+    rede_do_alvo = Q_alvo <b>if</b> alvo <b>else</b> Q
+    y = R + gamma * (<u>1.0</u> - d) * rede_do_alvo(S_prox).max(dim=<u>1</u>).values
+
+q = Q(S).gather(<u>1</u>, A[:, <b>None</b>]).squeeze(<u>1</u>)         <i># q̂(S, A, w) das ações tomadas</i>
+perda = nn.functional.mse_loss(q, y)
+otimizador.zero_grad(); perda.backward(); otimizador.step()
+
+<b>if</b> alvo <b>and</b> t % C == <u>0</u>:
+    Q_alvo.load_state_dict(Q.state_dict())          <i># w⁻ ← w</i></div>
+          <div class="fichas">
+            <div class="ficha ale">
+              <span class="lab"><code>terminated</code> × <code>truncated</code></span>
+              <p>O <span class="v">d</span> do alvo deve ser <strong>só</strong> <code>terminated</code>. Usar <code>truncated</code> (corte em 500 passos) ensinaria que o estado do passo 500 não tem futuro, e isso não é verdade.</p>
+            </div>
+            <div class="ficha rec">
+              <span class="lab">Adam no lugar do SGD</span>
+              <p>O pseudocódigo escreve o passo de gradiente simples. O código usa Adam, como o Lapan. O alvo e a perda são os mesmos; muda só como o gradiente vira passo.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">A variante sem <i>replay</i></span>
+              <p>O <code>buffer</code> passa a ter capacidade <span class="v">B</span> e o lote é ele inteiro: as 64 últimas transições, em ordem. O tamanho do lote é o mesmo; só deixa de haver sorteio no passado.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 07 ============ -->
+    <section id="experimento">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 07 · Experimento">
+          <div class="sec-head">
+            <span class="n">§ 07</span>
+            <h2>O <i>replay buffer</i> e a rede-alvo importam mesmo?</h2>
+            <span class="sub">Pergunta: cada peça é necessária para o DQN aprender o CartPole?</span>
+          </div>
+          <p><strong>Desenho.</strong> Ablação 2×2, com a mesma rede, os mesmos hiperparâmetros e
+          <strong>5 sementes por variante</strong> (0 a 4), 30 000 passos:</p>
+          <div class="tbl-scroll">
+            <table class="tri">
+              <thead><tr><th>Variante</th><th><i>Replay buffer</i></th><th>Rede-alvo</th></tr></thead>
+              <tbody>
+                <tr><td><strong>completo</strong></td><td>sim</td><td>sim</td></tr>
+                <tr><td><strong>sem <i>replay</i></strong></td><td>não (lote = as <i>B</i> últimas transições)</td><td>sim</td></tr>
+                <tr><td><strong>sem rede-alvo</strong></td><td>sim</td><td>não (<b class="v">w</b><sup>−</sup> = <b class="v">w</b> sempre)</td></tr>
+                <tr><td><strong>nenhuma</strong></td><td>não</td><td>não</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>A linha de base fora das variantes é a política aleatória (retorno médio de 21,9 no CartPole-v1).</p>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Experimento">
+          <div class="note">
+            <span class="lab">O que medimos</span>
+            <p><strong>(1) O retorno</strong> da política gulosa (ε = 0), em 10 episódios de
+            avaliação a cada 1 000 passos. <strong>(2) A média de max<sub>a</sub> <span class="v hat">q</span>(<span class="v">S</span>, <span class="v">a</span>, <b class="v">w</b>)</strong>
+            nos lotes de treino: é o diagnóstico do mecanismo.</p>
+            <p>No CartPole-v1, com <span class="v">R<sub>t+1</sub></span> = 1 por passo, γ = 0,99 e corte em 500 passos, o valor
+            verdadeiro de um estado nunca passa de (1 − γ<sup>500</sup>) / (1 − γ) ≈ <strong>99,3</strong>.
+            Uma estimativa muito acima disso é superestimação.</p>
+          </div>
+          <div class="note problema">
+            <span class="lab">O que esperávamos, antes de rodar</span>
+            <p>O completo chegaria ao teto de 500. “Sem <i>replay</i>” aprenderia mais devagar e
+            desabaria de forma intermitente (gradientes de passos vizinhos apontam na mesma direção,
+            e a rede esquece o outro lado). “Sem rede-alvo” oscilaria e divergiria. “Nenhuma” seria a
+            pior.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Resultados">
+          <div class="demo">
+            <div class="demo-head">
+              <span class="t">Os resultados medidos</span>
+              <span class="h">média e faixa mín–máx de 5 sementes; dados de <code>resultados/</code></span>
+            </div>
+            <div class="demo-body">
+              <div class="ctl">
+                <div class="seg" id="exSeg">
+                  <button type="button" data-k="ret" aria-pressed="true">retorno da política gulosa</button>
+                  <button type="button" data-k="q" aria-pressed="false">max<sub>a</sub> <span class="hat">q</span> no lote</button>
+                </div>
+              </div>
+              <div class="series" id="exSeries">
+                <label style="color:var(--ambiente)"><input type="checkbox" data-k="completo" checked><i></i>completo</label>
+                <label style="color:var(--recompensa)"><input type="checkbox" data-k="sem-replay" checked><i></i>sem replay</label>
+                <label style="color:var(--agente)"><input type="checkbox" data-k="sem-alvo" checked><i></i>sem rede-alvo</label>
+                <label style="color:var(--alerta)"><input type="checkbox" data-k="nenhuma" checked><i></i>nenhuma</label>
+              </div>
+              <canvas class="plot alto" id="exCanvas" aria-label="Retorno da política gulosa ou valor máximo de q estimado, por passo de interação, para as quatro variantes"></canvas>
+              <div class="verdict ok" id="exMsg"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Resultados">
+          <h3>O mesmo diagnóstico, semente por semente</h3>
+          <figure>
+            <img src="./media/ablacao_qmax_sementes.png" alt="max q por semente, um painel por variante, em escala symlog">
+            <figcaption>A média do gráfico anterior esconde cada execução. Uma linha por semente, mesma escala symlog; a linha tracejada é o valor verdadeiro máximo (~99).</figcaption>
+          </figure>
+          <div class="fichas">
+            <div class="ficha ale">
+              <span class="lab">Sem rede-alvo</span>
+              <p>Diverge e <strong>fica</strong>: as 5 sementes ficam entre 10² e 10⁵ o tempo todo.</p>
+            </div>
+            <div class="ficha rec">
+              <span class="lab">Sem nenhum dos dois</span>
+              <p>Tem <strong>surtos</strong> de 10³ a 10⁴ e quedas abaixo de zero. As sementes não convergem para o mesmo valor.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Resultados">
+          <h3>A tabela</h3>
+          <div class="tbl-scroll">
+            <table class="tri">
+              <thead><tr><th>Variante</th><th>retorno final (média ± dp)</th><th>melhor ponto</th><th style="text-transform:none">max<sub>a</sub> <span class="hat">q</span> final</th></tr></thead>
+              <tbody>
+                <tr><td><strong>completo</strong></td><td class="q">405,8 ± 98,6</td><td class="q">500,0</td><td class="q">102,6</td></tr>
+                <tr><td><strong>sem <i>replay</i></strong></td><td class="q">348,6 ± 66,4</td><td class="q">473,1</td><td class="q">91,1</td></tr>
+                <tr><td><strong>sem rede-alvo</strong></td><td class="q">271,7 ± 29,4</td><td class="q">499,8</td><td class="q" style="color:var(--alerta)"><strong>32 477</strong></td></tr>
+                <tr><td><strong>nenhuma</strong></td><td class="q">158,0 ± 61,4</td><td class="q">442,5</td><td class="q">74,2</td></tr>
+                <tr><td>aleatória</td><td class="q">21,9</td><td class="q"></td><td class="q"></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">“Retorno final” é a média dos 10 últimos pontos de avaliação de cada execução; “melhor ponto” é o máximo de cada execução, média das sementes. Dp entre as 5 sementes.</p>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Análise">
+          <h3>Análise</h3>
+          <div class="defn amb">
+            <span class="lab">1 · A rede-alvo faz o que a teoria prevê</span>
+            <p>Sem ela, o max<sub>a</sub> <span class="v hat">q</span> passa de 10³ em poucos milhares de passos e chega a
+            ~10⁴–10⁵, quando o valor verdadeiro não passa de 99. O alvo é calculado com a rede
+            que ele próprio treina, o max escolhe o maior erro, e a estimativa se realimenta. Com
+            a rede-alvo, o max<sub>a</sub> <span class="v hat">q</span> sobe suavemente até ~100 e para.</p>
+          </div>
+          <div class="defn rec">
+            <span class="lab">2 · O <i>replay buffer</i>: efeito mais sutil</span>
+            <p>Sem <i>replay</i>, o treino fica mais instável, com pequenas variações pelo caminho, e a
+            média final é menor (349 contra 406). Mas as faixas das sementes se sobrepõem, e o
+            efeito não foi significativo neste caso, possivelmente porque o lote de 64 transições
+            consecutivas já cobre uma variedade boa dos dados.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 07 · Análise">
+          <div class="note">
+            <span class="lab">💡 Leitura conjunta das duas figuras</span>
+            <p>A variante “sem rede-alvo” tem valores absurdos, mas retorno razoável (272), muito
+            acima da aleatória. A política só depende de <strong>qual</strong> ação tem o maior
+            <span class="v hat">q</span>, e não do valor absoluto. O diagnóstico de valor revela o problema
+            antes do retorno.</p>
+          </div>
+          <div class="note problema">
+            <span class="lab">⚠️ O que estes dados não dizem</span>
+            <p>Um ambiente, 5 sementes e faixas que se sobrepõem. Só “completo” contra “nenhuma”
+            (406 contra 158) tem separação clara. Para afirmar algo mais forte sobre o
+            <i>replay</i>, seria preciso variar o tamanho do lote e usar mais sementes.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 08 ============ -->
+    <section id="limites">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 08 · Limites">
+          <div class="sec-head">
+            <span class="n">§ 08</span>
+            <h2>Onde o DQN falha</h2>
+            <span class="sub">E qual método vem depois</span>
+          </div>
+          <div class="fichas">
+            <div class="ficha ale">
+              <span class="lab">Superestimação</span>
+              <p>O max<sub>a′</sub> aplicado a estimativas ruidosas é enviesado para cima.</p>
+            </div>
+            <div class="ficha rec">
+              <span class="lab"><i>Replay</i> uniforme</span>
+              <p>Trata todas as transições como igualmente úteis. Uma transição em que a rede já acerta o alvo quase não gera gradiente: não há o que aprender nela.</p>
+            </div>
+            <div class="ficha age">
+              <span class="lab">Ações contínuas</span>
+              <p>O max<sub>a′</sub> é enumerável. Para ações contínuas o método falha.</p>
+            </div>
+            <div class="ficha amb">
+              <span class="lab">Amostras e sensibilidade</span>
+              <p>O DQN usa muitas interações e é sensível aos hiperparâmetros (α, <span class="v">C</span>, <span class="v">N</span>, ε), o que se vê na variância entre sementes.</p>
+            </div>
+          </div>
+          <div class="note">
+            <span class="lab">Memória</span>
+            <p>O <i>buffer</i> guarda estados brutos. Em Atari, a 1 milhão de transições, isso pesa.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 08 · Limites">
+          <div class="note problema">
+            <span class="lab">⚠️ Sem garantia de convergência</span>
+            <p>Aproximação de funções, <i>bootstrapping</i> (o alvo usa a própria estimativa) e
+            treinamento <i>off-policy</i> (os dados vêm de uma política diferente da que se avalia):
+            individualmente, não são um grande problema. <strong>Unidos</strong>, podem causar
+            divergência: <span class="v">Q</span> cresce sem limites em vez de se aproximar do valor correto.
+            A rede-alvo e o <i>replay buffer</i> ajudam, mas não resolvem o problema.</p>
+          </div>
+          <p>O experimento do § 07 mostrou essa divergência: sem a rede-alvo, o max<sub>a</sub>
+          <span class="v hat">q</span> chegou a mais de 10⁴ onde o valor verdadeiro não passa de 99.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 09 ============ -->
+    <section id="sintese">
+      <div class="wrap">
+        <div class="slide" data-sec="§ 09 · Síntese">
+          <div class="sec-head">
+            <span class="n">§ 09</span>
+            <h2>O que fica</h2>
+            <span class="sub">Uma rede no lugar da tabela, e duas peças para o treino de pé</span>
+          </div>
+          <div class="tbl-scroll">
+            <table class="tri">
+              <thead><tr><th>Peça</th><th>Resolve</th><th>No código</th></tr></thead>
+              <tbody>
+                <tr><td><strong>Rede <i class="hat">q</i>(<i>s, a,</i> <b>w</b>)</strong></td><td>espaço de estados que não cabe numa tabela</td><td class="q">Q = RedeQ(4, 2)</td></tr>
+                <tr><td><strong><i>Replay buffer</i></strong></td><td>amostras seguidas são correlacionadas</td><td class="q">rng.sample(buffer, lote)</td></tr>
+                <tr><td><strong>Rede-alvo <b>w</b><sup>−</sup></strong></td><td>o alvo muda a cada passo</td><td class="q">Q_alvo.load_state_dict(...)</td></tr>
+                <tr><td><strong>(1 − <i>d</i>)</strong></td><td>não há futuro depois do fim do episódio</td><td class="q">(1.0 - d)</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="defn rec">
+            <span class="lab">A frase da aula</span>
+            <p>O DQN é o Q-learning com a tabela trocada por uma rede neural. Como treinar uma rede
+            com os dados do próprio agente quebra duas hipóteses do aprendizado supervisionado, o
+            <i>replay buffer</i> resolve a das amostras independentes, e a rede-alvo resolve a do alvo
+            fixo.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 09 · Experimentos">
+          <h3>Experimentos</h3>
+          <div class="ex" data-ex>
+            <span class="lab">Experimento 1 · desligue uma peça</span>
+            <p>Rode <code>python dqn.py --sem-alvo</code> e <code>python dqn.py --sem-replay</code>
+            com a mesma semente. Em qual deles a coluna <code>max q</code> passa de 100? Por quê?</p>
+            <button class="b" type="button" data-reveal>O que esperar</button>
+            <div class="sol" hidden>
+              <p>No <code>--sem-alvo</code>. Sem a cópia congelada, o alvo usa a própria rede e a
+              estimativa se realimenta. No <code>--sem-replay</code> o valor sobe suavemente até ~100
+              e para, porque a rede-alvo continua lá.</p>
+            </div>
+          </div>
+          <div class="ex" data-ex>
+            <span class="lab">Experimento 2 · o <code>done</code> errado</span>
+            <p>Troque <code>float(terminated)</code> por <code>float(terminated or truncated)</code>
+            no <code>dqn.py</code> e treine o DQN completo. O que muda na <code>max q</code>? Em que
+            tipo de ambiente esse erro machuca mais?</p>
+            <button class="b" type="button" data-reveal>Para discutir</button>
+            <div class="sol" hidden>
+              <p>A hipótese: o agente passa a achar que o estado do passo 500 não tem futuro, e isso
+              puxa para baixo o valor dos estados perto do corte. Meça antes de afirmar. O erro
+              machuca mais em ambientes com corte por tempo frequente e recompensa que depende do
+              futuro.</p>
+            </div>
+          </div>
+          <div class="ex" data-ex>
+            <span class="lab">Experimento 3 · o tamanho do lote</span>
+            <p>No experimento, a variante “sem <i>replay</i>” usa o lote das 64 últimas transições.
+            Repita com <code>--lote 8</code> e com <code>--lote 256</code>, sempre com
+            <code>--sem-replay</code>. O que você espera? Meça.</p>
+          </div>
+        </div>
+
+        <div class="slide" data-sec="§ 09 · Referências">
+          <h3>Referências</h3>
+          <ul>
+            <li>Sutton, R. S.; Barto, A. G. (2018), <i>Reinforcement Learning: An Introduction</i>, 2ª ed., MIT Press. § 3.6 (otimalidade), § 6.5 (Q-learning), § 6.7 (viés de maximização), § 9.3 (semi-gradiente), § 11.3 (tríade mortal), § 16.5 (DQN em Atari).</li>
+            <li>Lapan, M. (2024), <i>Deep Reinforcement Learning Hands-On</i>, 3ª ed., Packt. Cap. 6 (DQN).</li>
+          </ul>
+          <div class="note">
+            <span class="lab">Divergências entre fontes</span>
+            <p><strong>Notação.</strong> Ver a tabela de símbolos do § 02.</p>
+          </div>
+          <div class="note">
+            <span class="lab">Uso de IA generativa</span>
+            <p>Claude Code foi usado para estruturar o texto e o código, que foram revisados e
+            adaptados manualmente.</p>
+          </div>
+          <p class="hint">Notas completas em Markdown, scripts e figuras: pasta <code>05-dqn/</code> do repositório (<code>README.md</code> e <code>scripts/</code>).</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="hud" id="hud">
+  <span class="bar" id="hudBar"></span>
+  <span class="where" id="hudWhere"></span>
+  <span class="count" id="hudCount"></span>
+  <span class="sep"></span>
+  <button type="button" id="hudZoomOut" aria-label="Diminuir fonte">A−</button>
+  <span class="zoom" id="hudZoom">100%</span>
+  <button type="button" id="hudZoomIn" aria-label="Aumentar fonte">A+</button>
+  <span class="sep"></span>
+  <button type="button" id="hudPrev" aria-label="Slide anterior">←</button>
+  <button type="button" id="hudNext" aria-label="Próximo slide">→</button>
+  <button type="button" id="hudExit">Sair</button>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var root = document.documentElement;
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function css(name) { return getComputedStyle(root).getPropertyValue(name).trim(); }
+  function $(id) { return document.getElementById(id); }
+  function num(x, d) { return x.toFixed(d === undefined ? 2 : d).replace(".", ","); }
+  function fam(varname) { return (css(varname).split(",")[0] || "sans-serif").replace(/"/g, ""); }
+  function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+  function milhar(n) { return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
+
+  function wireSeg(id, cb) {
+    var el = $(id);
+    if (!el) return;
+    el.addEventListener("click", function (ev) {
+      var b = ev.target.closest("button[data-k]");
+      if (!b) return;
+      Array.prototype.forEach.call(el.querySelectorAll("button[data-k]"), function (x) {
+        x.setAttribute("aria-pressed", String(x === b));
+      });
+      cb(b.getAttribute("data-k"));
+    });
+  }
+
+  function wireSld(id, outId, fmt, cb) {
+    var el = $(id), out = $(outId);
+    function upd() { out.textContent = fmt(parseFloat(el.value)); cb(parseFloat(el.value)); }
+    el.addEventListener("input", upd);
+    upd();
+  }
+
+  /* Devolve null quando o canvas não tem caixa de layout (slide oculto). */
+  function fit(canvas) {
+    if (!canvas) return null;
+    var r = canvas.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    var dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(r.width * dpr);
+    canvas.height = Math.round(r.height * dpr);
+    var ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, r.width, r.height);
+    return { ctx: ctx, w: r.width, h: r.height };
+  }
+
+  /* moldura de gráfico: devolve conversores de dados para pixels */
+  function eixos(ctx, f, x0, x1, y0, y1, rotX, rotY, casas, casasX) {
+    var L = 46, R = 10, T = 22, B = 32;
+    var w = f.w - L - R, h = f.h - T - B;
+    ctx.save();
+    ctx.strokeStyle = css("--rule"); ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(L, T); ctx.lineTo(L, T + h); ctx.lineTo(L + w, T + h);
+    ctx.stroke();
+    ctx.fillStyle = css("--ink-mute");
+    ctx.font = "10px " + fam("--mono");
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (var i = 0; i <= 4; i++) {
+      var vy = y0 + (y1 - y0) * i / 4, py = T + h - (h * i / 4);
+      ctx.fillText(num(vy, casas === undefined ? 1 : casas), L - 6, py);
+      if (i > 0) {
+        ctx.strokeStyle = css("--rule-soft");
+        ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + w, py); ctx.stroke();
+      }
+    }
+    ctx.textBaseline = "top";
+    for (var j = 0; j <= 4; j++) {
+      var vx = x0 + (x1 - x0) * j / 4, px = L + w * j / 4;
+      ctx.textAlign = j === 0 ? "left" : (j === 4 ? "right" : "center");
+      ctx.fillText(casasX ? num(vx, casasX) : String(Math.round(vx)), px, T + h + 6);
+    }
+    ctx.font = "10px " + fam("--sans");
+    ctx.textAlign = "right"; ctx.textBaseline = "top";
+    ctx.fillText(rotX, L + w, T + h + 18);
+    ctx.textAlign = "left"; ctx.fillText(rotY, 0, 3);
+    ctx.restore();
+    return {
+      x: function (v) { return L + w * (v - x0) / (x1 - x0); },
+      y: function (v) { return T + h - h * (v - y0) / (y1 - y0); },
+      L: L, T: T, w: w, h: h
+    };
+  }
+
+  function linha(ctx, pts, cor, larg, tracejado) {
+    ctx.save();
+    ctx.strokeStyle = cor; ctx.lineWidth = larg || 2;
+    if (tracejado) ctx.setLineDash(tracejado);
+    ctx.beginPath();
+    pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function seta(ctx, x0, y0, x1, y1, cor, larg) {
+    var ang = Math.atan2(y1 - y0, x1 - x0), t = 7 + (larg || 2);
+    ctx.save();
+    ctx.strokeStyle = cor; ctx.fillStyle = cor; ctx.lineWidth = larg || 2;
+    ctx.beginPath(); ctx.moveTo(x0, y0);
+    ctx.lineTo(x1 - Math.cos(ang) * t * .6, y1 - Math.sin(ang) * t * .6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - t * Math.cos(ang - .45), y1 - t * Math.sin(ang - .45));
+    ctx.lineTo(x1 - t * Math.cos(ang + .45), y1 - t * Math.sin(ang + .45));
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  /* ============================================================
+     CARTPOLE — mesma física do CartPole-v1 do Gymnasium
+     (integração de Euler, τ = 0,02 s, força ±10 N)
+     ============================================================ */
+  var CP = { g: 9.8, mc: 1.0, mp: 0.1, l: 0.5, F: 10, tau: 0.02,
+             thMax: 12 * Math.PI / 180, xMax: 2.4, tMax: 500 };
+
+  function cpNovo() {
+    return { s: [0, 0, 0, 0].map(function () { return Math.random() * 0.1 - 0.05; }),
+             t: 0, G: 0, fim: null, a: -1 };
+  }
+
+  function cpPasso(ep, a) {
+    var s = ep.s, tot = CP.mc + CP.mp, pml = CP.mp * CP.l;
+    var F = a === 1 ? CP.F : -CP.F;
+    var c = Math.cos(s[2]), sn = Math.sin(s[2]);
+    var tmp = (F + pml * s[3] * s[3] * sn) / tot;
+    var thAcc = (CP.g * sn - c * tmp) / (CP.l * (4 / 3 - CP.mp * c * c / tot));
+    var xAcc = tmp - pml * thAcc * c / tot;
+    ep.s = [s[0] + CP.tau * s[1], s[1] + CP.tau * xAcc, s[2] + CP.tau * s[3], s[3] + CP.tau * thAcc];
+    ep.t++; ep.G += 1; ep.a = a;
+    if (Math.abs(ep.s[0]) > CP.xMax || Math.abs(ep.s[2]) > CP.thMax) ep.fim = "terminated";
+    else if (ep.t >= CP.tMax) ep.fim = "truncated";
+    return ep;
+  }
+
+  function polHeur(s) { return s[2] + 0.5 * s[3] > 0 ? 1 : 0; }
+
+  /* desenha o carrinho: y0 = trilho, esc = pixels por metro */
+  function cpDesenha(ctx, w, h, ep, opts) {
+    var esc = Math.min(w / (2 * CP.xMax + 1.2), h / 1.9);
+    var cx = w / 2, y0 = h * 0.78;
+    var cor = ep.fim === "terminated" ? css("--alerta") : css("--ambiente");
+
+    /* trilho e limites */
+    ctx.save();
+    ctx.strokeStyle = css("--rule"); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cx - (CP.xMax + .5) * esc, y0); ctx.lineTo(cx + (CP.xMax + .5) * esc, y0); ctx.stroke();
+    ctx.setLineDash([3, 4]);
+    [-CP.xMax, CP.xMax].forEach(function (xl) {
+      ctx.beginPath(); ctx.moveTo(cx + xl * esc, y0 - 1.2 * esc); ctx.lineTo(cx + xl * esc, y0 + 10); ctx.stroke();
+    });
+    ctx.restore();
+
+    var px = cx + ep.s[0] * esc;
+    var cw = 0.5 * esc, ch = 0.26 * esc;
+
+    /* cone de ângulo permitido */
+    if (opts && opts.cone) {
+      ctx.save();
+      ctx.fillStyle = css("--ambiente-bg");
+      ctx.beginPath(); ctx.moveTo(px, y0 - ch);
+      ctx.arc(px, y0 - ch, 2 * CP.l * esc * 1.05, -Math.PI / 2 - CP.thMax, -Math.PI / 2 + CP.thMax);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    /* carrinho */
+    ctx.fillStyle = css("--surface-2"); ctx.strokeStyle = cor; ctx.lineWidth = 2;
+    ctx.fillRect(px - cw / 2, y0 - ch, cw, ch); ctx.strokeRect(px - cw / 2, y0 - ch, cw, ch);
+    /* haste (comprimento total 2l) */
+    var len = 2 * CP.l * esc;
+    var tx = px + Math.sin(ep.s[2]) * len, ty = y0 - ch - Math.cos(ep.s[2]) * len;
+    ctx.strokeStyle = cor; ctx.lineWidth = Math.max(3, esc * 0.06); ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(px, y0 - ch); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.fillStyle = css("--ink");
+    ctx.beginPath(); ctx.arc(px, y0 - ch, 3.5, 0, Math.PI * 2); ctx.fill();
+
+    /* força aplicada */
+    if (ep.a >= 0) {
+      var dir = ep.a === 1 ? 1 : -1, yy = y0 - ch / 2;
+      var xa = dir > 0 ? px - cw / 2 - 34 : px + cw / 2 + 34, xb = dir > 0 ? px - cw / 2 - 4 : px + cw / 2 + 4;
+      seta(ctx, xa, yy, xb, yy, css("--agente"), 2.5);
+    }
+
+    /* contador */
+    ctx.font = "13px " + fam("--mono"); ctx.textBaseline = "top";
+    ctx.fillStyle = css("--recompensa"); ctx.textAlign = "right";
+    ctx.fillText("t = " + ep.t + " · retorno " + ep.G, w - 6, 6);
+    if (ep.fim) {
+      ctx.fillStyle = ep.fim === "terminated" ? css("--alerta") : css("--recompensa");
+      ctx.fillText(ep.fim + " = True", w - 6, 22);
+    }
+  }
+
+  /* ---------------- capa ---------------- */
+  var hero = { ep: cpNovo(), acc: 0, last: 0, pausa: 0 };
+
+  function drawHero() {
+    var f = fit($("heroCanvas"));
+    if (!f) return;
+    cpDesenha(f.ctx, f.w, f.h, hero.ep, { cone: false });
+  }
+
+  function heroTick(now) {
+    if (!hero.last) hero.last = now;
+    var dt = Math.min(100, now - hero.last); hero.last = now;
+    var visivel = !isPresent() || (slides[cur] && slides[cur].contains($("heroCanvas")));
+    if (visivel) {
+      if (hero.ep.fim) {
+        hero.pausa += dt;
+        if (hero.pausa > 900) { hero.ep = cpNovo(); hero.pausa = 0; }
+      } else {
+        hero.acc += dt;
+        while (hero.acc >= 40 && !hero.ep.fim) {
+          hero.acc -= 40;
+          /* regra boa com ruído: às vezes o agente erra e a haste cai */
+          var a = Math.random() < 0.28 ? (Math.random() < .5 ? 0 : 1) : polHeur(hero.ep.s);
+          cpPasso(hero.ep, a);
+        }
+      }
+      drawHero();
+    }
+    requestAnimationFrame(heroTick);
+  }
+
+  var EXDADOS = {"ret":{"x":[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000,11000,12000,13000,14000,15000,16000,17000,18000,19000,20000,21000,22000,23000,24000,25000,26000,27000,28000,29000,30000],"completo":{"m":[23.1,249.3,200.8,173.4,209.8,224.4,240.3,226.3,174.4,185.9,148.9,198.7,209.6,349.7,274.3,235.3,278.0,290.8,255.5,323.5,338.6,304.5,379.7,431.9,424.4,432.1,442.4,445.6,451.4,407.3],"lo":[9.2,205.7,182.0,133.7,137.8,124.1,134.5,115.3,107.4,109.6,125.1,120.4,131.5,128.6,101.1,108.7,122.9,113.2,144.7,146.2,157.0,148.7,150.6,178.9,146.5,183.1,211.9,227.9,256.8,205.6],"hi":[77.5,308.1,229.6,204.8,303.2,475.6,500.0,500.0,384.9,444.1,201.3,404.8,413.7,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0]},"sem-replay":{"m":[133.0,196.5,155.3,162.0,227.1,132.3,201.2,176.2,266.3,301.8,204.3,347.5,318.2,321.1,339.3,354.3,376.9,330.1,322.2,271.6,320.6,391.1,374.8,370.9,354.0,319.1,321.5,368.1,330.9,335.0],"lo":[45.4,155.4,100.8,109.8,145.4,51.6,100.3,157.4,249.2,171.4,149.1,160.1,180.2,197.2,235.5,270.7,278.5,218.6,194.8,156.7,248.6,228.9,163.7,240.8,211.9,186.9,192.2,237.2,183.9,255.0],"hi":[263.3,262.6,241.0,195.0,326.0,187.4,293.6,205.3,289.2,376.3,298.9,500.0,492.7,500.0,500.0,500.0,500.0,500.0,494.4,500.0,405.6,500.0,500.0,500.0,500.0,500.0,469.4,500.0,476.7,500.0]},"sem-alvo":{"m":[24.5,98.7,198.3,243.2,280.2,289.6,324.5,300.2,311.3,296.5,271.9,249.3,241.8,257.5,179.5,218.8,244.6,230.1,305.5,271.8,264.1,258.9,245.3,216.9,210.0,149.1,390.4,419.5,332.3,230.3],"lo":[9.1,36.7,140.0,196.7,198.5,194.0,231.0,202.4,202.0,222.2,180.4,177.4,201.3,187.2,10.8,147.3,177.9,129.3,201.1,169.5,148.4,134.4,170.4,160.2,18.2,9.6,70.1,195.2,9.8,47.6],"hi":[84.8,141.4,249.0,291.8,384.1,359.9,444.0,389.7,498.8,393.1,415.2,332.6,313.8,333.1,259.6,301.9,344.8,309.1,500.0,394.9,500.0,500.0,340.6,260.0,367.5,344.1,500.0,500.0,500.0,475.3]},"nenhuma":{"m":[47.2,71.4,180.2,140.7,144.6,131.5,166.7,217.9,243.5,245.2,229.1,217.5,183.4,298.4,360.6,295.1,244.3,150.0,151.4,207.6,157.6,121.8,91.0,140.8,113.8,111.1,88.2,139.0,306.3,310.2],"lo":[9.2,31.6,79.1,51.2,120.7,61.1,12.6,71.1,132.7,110.6,101.5,25.2,27.2,43.3,57.0,47.7,50.7,13.9,36.4,55.9,48.3,29.8,27.2,37.2,36.2,37.5,48.1,65.4,68.1,9.3],"hi":[108.3,126.0,315.9,212.5,163.1,335.4,447.7,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,231.9,340.4,442.7,319.0,337.5,177.3,316.7,226.2,223.2,166.0,246.3,500.0,500.0]}},"q":{"x":[100,200,300,400,500,600,700,800,900,1000,1100,1200,1300,1400,1500,1600,1700,1800,1900,2000,2100,2200,2300,2400,2500,2600,2700,2800,2900,3000,3100,3200,3300,3400,3500,3600,3700,3800,3900,4000,4100,4200,4300,4400,4500,4600,4700,4800,4900,5000,5100,5200,5300,5400,5500,5600,5700,5800,5900,6000,6100,6200,6300,6400,6500,6600,6700,6800,6900,7000,7100,7200,7300,7400,7500,7600,7700,7800,7900,8000,8100,8200,8300,8400,8500,8600,8700,8800,8900,9000,9100,9200,9300,9400,9500,9600,9700,9800,9900,10000,10100,10200,10300,10400,10500,10600,10700,10800,10900,11000,11100,11200,11300,11400,11500,11600,11700,11800,11900,12000,12100,12200,12300,12400,12500,12600,12700,12800,12900,13000,13100,13200,13300,13400,13500,13600,13700,13800,13900,14000,14100,14200,14300,14400,14500,14600,14700,14800,14900,15000,15100,15200,15300,15400,15500,15600,15700,15800,15900,16000,16100,16200,16300,16400,16500,16600,16700,16800,16900,17000,17100,17200,17300,17400,17500,17600,17700,17800,17900,18000,18100,18200,18300,18400,18500,18600,18700,18800,18900,19000,19100,19200,19300,19400,19500,19600,19700,19800,19900,20000,20100,20200,20300,20400,20500,20600,20700,20800,20900,21000,21100,21200,21300,21400,21500,21600,21700,21800,21900,22000,22100,22200,22300,22400,22500,22600,22700,22800,22900,23000,23100,23200,23300,23400,23500,23600,23700,23800,23900,24000,24100,24200,24300,24400,24500,24600,24700,24800,24900,25000,25100,25200,25300,25400,25500,25600,25700,25800,25900,26000,26100,26200,26300,26400,26500,26600,26700,26800,26900,27000,27100,27200,27300,27400,27500,27600,27700,27800,27900,28000,28100,28200,28300,28400,28500,28600,28700,28800,28900,29000,29100,29200,29300,29400,29500,29600,29700,29800,29900,30000],"completo":{"m":[0.1,1.1,2.1,3.0,3.9,4.8,5.6,6.5,7.6,8.2,9.3,10.3,11.0,12.0,12.9,13.5,14.6,15.7,17.2,18.0,18.8,19.3,21.4,21.9,22.7,24.4,25.2,26.0,26.5,27.5,28.4,30.1,31.1,32.3,33.5,34.2,35.4,37.2,36.2,37.5,39.1,40.7,41.5,42.7,43.5,44.3,46.0,45.4,47.3,47.4,48.4,49.2,49.7,50.2,51.0,51.6,53.5,53.9,55.3,55.1,56.9,58.0,57.1,59.0,59.3,59.5,60.5,61.1,59.9,62.1,62.4,63.5,63.2,64.7,62.6,65.4,63.9,66.3,67.9,68.7,69.5,68.7,69.6,68.6,69.7,69.4,71.0,70.7,72.3,70.9,73.1,73.5,72.3,72.2,73.3,74.2,75.4,75.0,76.2,74.1,77.9,76.8,74.8,77.2,78.1,75.9,78.1,78.1,77.8,79.7,79.0,78.4,78.7,78.3,78.8,78.3,80.8,78.3,79.4,79.6,80.4,78.4,80.6,79.4,78.5,81.3,78.4,79.3,79.7,78.5,79.4,79.0,79.0,80.3,79.0,81.6,79.4,81.1,83.1,79.4,78.4,79.8,78.2,82.6,80.9,80.0,80.4,79.7,81.1,82.6,84.2,83.8,82.2,80.7,81.5,79.3,82.7,83.8,82.7,81.7,80.9,80.4,82.3,83.8,84.2,85.7,85.5,87.9,83.3,84.3,85.2,83.7,84.7,84.1,82.8,84.9,83.9,82.7,84.1,86.9,84.3,83.7,84.6,83.1,84.6,89.3,86.6,84.8,89.2,86.7,87.1,85.0,90.6,86.8,88.3,89.7,86.4,87.4,85.5,88.6,85.8,89.7,89.1,89.2,90.3,90.7,91.8,88.9,90.3,88.5,91.3,88.9,87.6,92.6,91.4,92.5,93.8,91.1,91.9,90.5,90.6,89.6,94.3,94.4,90.9,92.2,93.7,94.0,93.2,95.7,97.0,94.6,93.4,92.6,92.0,94.8,92.2,92.0,93.1,94.5,94.3,95.2,96.4,96.8,96.4,95.5,94.6,95.4,98.6,96.5,94.0,98.2,94.1,97.0,97.9,95.2,98.7,99.3,99.8,96.5,95.7,103.7,98.2,94.4,100.4,97.8,104.7,101.2,98.1,100.8,102.7,104.0,101.4,100.6,101.0,102.4,101.0,104.2,102.5,102.2,101.6,103.7,103.7,102.7,101.8,101.5,101.5,101.3,103.2,103.7,102.2],"lo":[0.1,1.1,2.0,2.9,3.8,4.7,5.6,6.3,7.3,7.9,8.8,9.8,10.5,11.4,12.5,12.9,13.4,14.4,16.3,17.4,18.5,17.7,20.1,19.9,21.8,22.2,24.5,25.4,25.3,25.1,26.7,28.5,30.0,29.1,32.6,31.9,33.3,35.1,34.3,34.4,35.1,39.0,39.5,39.5,39.7,41.5,43.2,42.5,45.2,42.1,45.5,45.8,42.9,45.2,47.3,46.5,48.6,49.8,49.5,50.2,50.3,51.1,52.1,52.5,52.8,52.8,53.4,54.1,54.1,53.0,57.1,56.8,56.3,59.2,56.7,59.3,55.4,59.5,61.1,59.5,61.6,60.4,61.3,60.1,57.6,61.1,62.2,58.0,59.9,60.4,64.1,64.7,64.7,66.6,64.7,62.6,63.3,66.3,66.4,66.0,67.9,68.4,64.1,60.8,65.3,66.7,70.2,67.9,70.3,72.7,68.1,70.2,71.4,68.6,70.3,69.5,68.3,68.0,71.1,72.6,66.9,66.4,72.8,70.6,67.7,70.7,71.1,71.4,68.6,67.3,70.1,70.8,69.5,68.5,69.5,66.4,67.7,68.3,71.7,71.0,65.1,66.4,63.2,67.7,69.1,69.2,68.0,65.1,66.0,69.5,72.0,69.9,60.8,66.5,57.2,61.1,63.2,69.3,64.7,61.9,60.8,60.1,61.8,65.7,62.9,62.5,63.9,69.2,64.5,64.5,63.1,60.1,63.3,67.8,63.0,61.8,63.6,65.6,69.5,64.5,71.3,63.0,64.2,61.0,68.2,68.7,65.7,69.6,66.6,68.8,67.2,70.6,71.7,72.2,70.0,73.0,67.7,75.2,67.3,70.1,66.9,74.1,73.6,69.3,67.7,68.6,65.2,68.1,74.9,76.4,74.3,70.9,67.0,64.8,74.3,78.0,70.8,74.1,74.3,66.6,72.6,65.2,77.1,75.4,68.4,69.6,77.0,79.1,68.0,82.1,76.0,80.2,74.3,76.9,79.1,82.7,79.0,78.0,81.2,81.8,81.7,84.4,84.0,84.2,86.5,84.6,74.6,78.5,86.8,81.0,77.5,83.5,78.1,82.0,85.2,80.5,75.6,81.2,85.1,76.3,77.8,87.5,78.8,69.8,83.5,81.9,90.5,90.8,74.0,83.0,83.8,91.8,85.7,76.4,79.5,87.2,76.5,86.4,78.5,79.7,77.0,87.4,83.3,79.5,79.5,75.1,68.4,74.8,81.3,85.2,73.9],"hi":[0.2,1.2,2.2,3.2,4.0,4.8,5.8,6.7,7.7,8.6,9.7,10.6,11.2,12.4,13.4,14.0,15.7,16.5,17.5,18.6,19.2,20.1,21.8,22.7,23.5,25.8,25.6,26.6,28.0,28.6,30.6,30.9,32.8,33.6,35.5,36.1,37.6,39.7,37.8,39.8,41.8,43.7,44.4,45.3,46.2,48.9,49.5,50.9,50.5,52.8,51.5,52.0,54.4,55.7,57.2,57.2,58.0,59.1,60.9,60.5,65.0,67.0,65.2,65.4,67.4,67.0,68.4,68.7,67.6,69.1,67.2,70.6,72.8,72.3,70.8,71.5,71.0,75.1,76.2,77.6,78.2,77.3,77.0,75.1,79.5,76.4,79.4,82.6,81.6,81.7,83.1,84.9,82.6,81.4,84.4,84.7,86.6,87.4,88.2,86.6,89.1,89.5,88.6,92.4,94.8,92.8,92.8,92.1,89.5,92.4,93.2,95.2,97.0,96.7,97.3,94.3,99.6,94.4,94.6,94.5,98.0,97.3,100.8,97.5,98.5,98.6,100.6,100.6,102.5,100.2,99.9,97.4,101.6,97.2,100.1,102.1,99.0,103.0,102.0,96.5,100.3,103.2,101.1,103.3,102.7,103.6,104.3,105.9,107.2,105.2,107.2,107.3,105.3,102.9,106.5,104.8,108.9,107.0,100.5,104.0,101.7,104.5,106.3,102.5,110.3,105.1,107.2,108.0,102.0,104.2,106.4,104.0,104.3,103.8,101.5,106.8,103.1,97.5,98.1,105.5,105.2,101.9,100.8,96.9,97.5,109.0,107.0,105.6,108.8,98.7,107.0,103.7,109.0,102.3,105.5,107.2,102.2,98.0,101.7,101.0,109.9,102.9,106.2,104.9,116.0,114.7,117.9,114.8,110.8,103.9,102.5,99.3,108.9,115.3,115.7,107.8,110.7,110.6,103.7,110.5,100.9,111.1,105.8,108.2,102.9,99.7,104.4,105.1,102.5,103.7,112.0,101.3,102.8,102.7,97.0,101.4,102.2,100.2,99.8,104.6,106.7,100.8,102.9,102.7,106.1,102.0,110.7,102.2,109.6,105.6,105.9,112.8,103.7,106.3,109.4,103.8,118.3,117.2,116.2,114.0,109.3,120.2,117.1,110.6,118.2,106.4,125.3,111.5,119.9,121.3,128.4,128.1,119.9,123.7,128.6,123.3,126.2,126.8,129.0,126.3,127.3,126.0,126.6,126.0,122.5,129.8,127.3,128.0,127.3,126.8,130.5]},"sem-replay":{"m":[1.0,2.0,3.0,3.9,4.9,5.7,6.7,7.5,8.9,9.9,10.3,11.2,12.0,12.3,13.8,14.4,15.0,16.4,17.0,16.6,18.1,19.3,21.3,21.8,22.1,22.5,23.1,26.6,26.8,24.9,23.1,27.4,30.9,30.7,31.5,32.4,33.7,30.4,36.0,37.7,38.3,35.6,41.3,36.1,42.3,37.9,44.5,42.0,43.2,43.4,44.4,45.3,48.1,51.0,48.3,31.2,50.7,45.7,48.7,50.9,55.4,50.7,57.0,54.4,44.1,49.6,54.7,44.9,57.4,54.8,57.7,65.1,48.1,52.2,59.6,67.9,48.6,59.3,53.2,54.3,59.2,61.2,54.2,70.1,61.1,66.6,63.3,61.3,65.2,59.5,72.5,54.1,71.8,59.1,70.8,69.3,57.9,75.3,58.2,74.6,75.2,60.2,73.8,69.0,65.8,80.0,63.5,61.1,71.5,61.9,57.1,72.0,66.9,71.1,64.0,67.1,73.1,78.0,72.7,75.0,78.7,67.5,85.0,85.6,63.1,82.8,64.8,81.3,80.0,67.9,86.0,75.1,85.5,77.4,56.4,89.5,70.4,88.0,75.2,83.6,76.1,77.6,80.0,70.6,77.5,81.1,91.3,81.3,78.8,78.2,79.7,84.7,63.0,78.0,91.9,86.6,59.8,90.0,64.1,87.9,84.4,87.9,92.7,92.2,66.7,94.6,87.5,80.3,90.0,81.6,90.2,59.1,90.8,84.0,92.0,80.7,82.3,78.3,78.6,85.5,70.0,90.8,73.4,84.2,89.1,71.4,70.9,84.2,76.1,87.6,78.8,83.5,81.3,92.7,85.3,74.3,81.2,90.1,79.8,66.1,92.5,85.4,74.8,64.1,90.5,87.5,72.9,95.8,65.2,93.3,81.7,83.7,93.8,72.8,91.6,91.8,67.6,87.9,92.0,82.8,83.7,95.4,82.1,94.7,85.7,81.9,83.0,99.1,74.5,88.4,88.1,91.5,82.9,82.2,84.1,94.8,96.0,64.1,92.3,89.5,97.2,83.4,99.2,92.6,85.5,69.5,77.6,98.7,71.4,94.9,81.3,72.9,76.2,79.4,94.2,89.6,89.3,72.6,87.9,92.8,85.9,88.5,81.7,79.4,96.1,81.8,81.1,97.7,76.6,92.9,76.0,89.5,77.8,67.5,82.9,83.3,75.1,81.3,70.1,83.2,97.9,72.8,78.8,82.4,103.4,94.4,62.3,85.9,93.5,96.2,99.7,98.1,92.3,92.2,87.3,79.7,100.0,85.3,97.5,78.5],"lo":[1.0,1.9,2.9,3.8,4.6,5.4,6.4,7.1,8.4,9.6,9.4,10.9,11.6,11.2,12.7,13.5,12.2,15.3,15.8,11.1,16.2,17.7,17.8,20.5,20.8,21.8,18.7,24.2,21.8,18.2,12.0,19.7,25.6,27.5,28.2,29.6,27.7,19.0,31.4,35.6,34.2,26.5,34.6,17.3,33.8,25.4,40.1,27.3,32.3,37.2,34.6,42.7,38.6,40.6,38.9,16.7,44.0,14.6,37.5,38.7,52.3,32.5,52.8,49.5,21.8,29.3,32.0,26.7,49.8,43.8,51.4,56.1,34.7,30.5,40.5,59.4,32.0,40.6,16.9,31.0,47.2,45.5,42.6,51.0,46.5,44.8,44.7,37.8,36.1,33.4,62.0,35.3,64.5,39.4,59.0,50.1,26.0,68.8,12.8,50.1,56.7,40.6,44.5,48.3,38.6,70.9,39.4,34.3,35.5,16.4,34.4,49.8,34.9,31.2,46.1,21.6,36.4,62.3,38.0,53.4,63.0,46.2,75.6,81.9,34.4,69.5,40.7,62.1,53.6,39.0,76.2,57.7,72.7,51.4,28.7,84.3,26.4,74.9,52.3,75.7,32.6,40.0,49.6,51.1,35.4,44.1,88.1,57.8,52.6,48.0,54.5,65.9,36.3,52.0,87.5,70.2,37.0,81.5,31.9,59.7,44.4,72.2,78.2,86.1,35.3,87.0,66.5,53.6,66.1,33.8,76.7,26.9,74.5,65.9,81.7,51.3,69.2,36.7,41.0,57.5,34.0,70.9,43.3,44.9,67.8,38.4,37.1,48.1,29.5,66.0,26.7,61.2,53.4,74.5,40.4,23.6,33.9,55.5,55.5,48.4,72.8,44.7,37.3,25.2,73.4,56.8,36.9,85.6,34.0,69.4,36.4,31.6,70.6,48.7,77.9,69.2,27.0,30.4,61.7,44.9,27.3,70.2,51.6,85.4,40.8,46.0,55.1,88.6,25.8,59.9,32.9,50.4,57.3,53.5,42.9,79.0,65.7,44.3,56.4,46.9,78.9,38.9,92.4,68.1,63.1,35.6,28.5,90.6,42.9,66.9,50.2,34.5,53.9,38.6,54.6,59.5,51.2,26.1,64.3,55.2,59.4,60.1,43.3,59.5,78.6,39.5,35.0,64.7,33.9,55.3,42.9,52.4,67.5,23.2,40.3,33.5,24.2,32.5,50.4,46.6,74.2,31.5,37.0,45.9,97.8,86.2,32.7,31.9,46.9,50.4,78.5,61.4,77.4,67.3,49.6,36.0,74.1,41.0,61.6,38.8],"hi":[1.1,2.2,3.2,4.0,5.1,6.1,7.2,7.9,9.9,10.5,11.1,11.5,12.7,13.5,15.3,15.5,17.5,17.8,18.5,20.0,19.7,21.3,23.2,22.8,23.8,23.9,26.8,28.7,28.7,28.9,31.8,30.4,34.9,33.1,37.3,34.0,37.2,34.5,41.1,39.9,41.9,42.2,46.4,46.9,47.7,49.5,50.5,48.6,48.0,48.5,52.0,48.6,53.8,56.6,57.2,54.1,53.1,58.7,53.0,56.9,61.5,63.1,59.6,58.9,60.0,65.0,65.0,58.8,66.6,66.2,66.4,68.9,60.0,69.5,70.3,72.2,71.7,71.0,74.6,71.8,74.3,72.5,75.1,77.1,75.5,77.7,77.9,78.8,76.0,76.2,77.7,78.4,79.2,77.2,82.0,78.2,78.0,81.5,82.6,83.8,84.9,81.6,86.1,83.6,85.6,86.3,85.8,85.7,84.9,82.3,84.5,86.5,89.2,86.3,83.3,84.2,91.2,84.0,88.0,91.7,85.7,85.6,91.3,91.5,91.2,92.7,86.6,91.6,92.5,93.1,93.3,87.8,93.9,92.6,88.0,94.5,93.7,94.9,96.1,95.5,95.7,97.0,90.1,88.3,94.7,94.8,95.1,95.4,95.9,96.2,96.7,95.3,90.3,95.2,96.7,99.0,98.5,95.1,92.3,99.8,100.7,100.7,100.7,100.7,100.8,101.0,101.1,101.1,100.5,100.7,101.1,100.9,99.2,100.0,99.9,99.1,95.7,98.4,100.5,100.5,100.8,100.6,100.2,100.8,100.9,99.0,101.3,102.1,102.9,102.7,102.2,102.8,102.5,101.9,101.1,102.4,103.2,101.1,98.6,78.2,102.2,100.0,99.9,104.8,102.1,101.8,102.9,108.1,101.9,101.5,102.6,105.8,103.3,103.3,103.1,102.7,100.0,107.0,105.3,103.8,103.6,107.9,104.8,102.8,103.0,103.0,107.6,107.1,103.1,103.3,104.5,104.2,103.6,103.7,104.2,108.5,108.0,106.8,103.3,103.9,108.0,107.0,104.4,104.6,101.5,107.7,107.5,107.6,107.9,108.0,107.6,108.3,108.5,108.6,108.4,108.1,108.6,108.7,108.7,108.0,107.5,106.4,104.8,102.2,109.2,106.7,108.1,108.3,107.0,105.5,104.2,108.5,107.4,105.1,106.7,110.0,109.9,101.2,99.1,105.7,111.0,106.4,106.6,112.8,112.0,106.7,106.1,112.8,108.6,110.0,111.5,113.0,104.5,106.8,110.4,113.1,114.0,111.8,108.8,109.1]},"sem-alvo":{"m":[0.1,28.1,29.6,30.1,44.7,53.7,65.7,84.2,100.3,114.8,132.9,160.8,179.8,223.0,275.0,372.4,483.5,550.3,649.9,779.7,939.3,1093.4,1258.2,1521.3,1636.6,1842.7,2097.6,2337.0,2565.1,2814.8,3030.9,3396.9,3527.2,3833.9,4051.1,4403.0,4633.2,4897.5,5301.6,5453.8,5747.9,5742.0,6105.6,6281.3,6474.0,6519.1,7100.2,7086.8,7206.2,7573.6,7571.9,7532.9,7997.4,7874.7,7947.1,8076.9,8184.8,8116.0,8287.1,8146.0,8130.6,7964.6,7697.8,8191.9,7964.1,8200.5,7599.4,7413.8,7522.9,7714.0,7786.7,7585.6,7397.6,6873.3,6942.2,7082.0,6958.2,6951.9,6763.3,6938.3,6492.0,6557.5,6626.2,6376.3,6128.1,6218.9,5824.4,5867.8,5661.9,5491.6,5492.7,5142.8,4912.2,4951.6,4708.8,4501.6,4357.0,4389.7,4119.0,3976.3,3929.6,3778.5,3749.3,3220.3,3214.5,3072.4,2976.5,2791.5,2830.2,2796.9,2655.6,2542.9,2460.0,2436.7,2062.0,2061.6,2067.9,2107.9,1915.9,1865.9,1884.0,2064.9,1921.2,1654.3,1642.4,1523.1,1538.8,1544.4,1409.2,1337.8,1334.9,1256.7,1206.3,1214.5,1102.0,1111.5,1044.8,1167.3,2940.8,6864.2,11128.7,9217.9,7257.5,7329.2,7553.7,6864.1,6386.5,6199.7,5689.0,5451.8,4253.7,4143.9,3879.9,3458.4,3099.2,3018.0,2480.8,2452.8,2351.1,1781.8,1698.8,1920.9,1688.8,1639.1,1596.5,1559.2,1562.9,1511.2,1425.0,1535.3,1513.5,1433.3,1864.5,1592.0,1606.4,2018.6,1996.5,2628.4,2244.1,1858.2,1827.8,1666.4,1578.2,1449.3,1515.7,1602.8,1509.0,1392.6,1363.1,1340.2,1327.9,1267.3,1297.7,1272.6,1281.2,1227.0,1167.9,1309.2,1250.4,1126.4,1135.0,1295.0,1276.0,1142.6,1148.2,1086.5,1110.7,1092.4,1156.1,1155.9,1165.3,1068.6,1090.4,1153.2,1098.2,1260.4,1039.7,1083.9,896.5,1004.7,966.7,1047.6,868.8,747.3,867.4,797.8,1064.2,962.7,955.2,917.9,754.2,830.2,851.0,786.3,848.4,1055.8,946.3,1092.1,1180.0,1451.8,1387.9,1058.7,1594.7,1543.1,1798.9,2125.4,2325.4,3542.4,5554.7,9679.4,21897.5,24226.9,30070.0,27036.6,23343.3,20870.3,14715.8,13985.9,17162.7,14251.6,14436.3,12625.2,9713.1,11904.9,12937.7,12423.0,8939.3,9613.3,9080.9,8233.1,8194.1,7201.5,11580.5,19578.5,26870.9,39042.7,39289.9,41535.0,35039.4,34283.6,35462.9,36939.8,36703.3,38906.1,33947.6,32086.4,32015.0,31288.4,30347.7,24530.0,28010.7],"lo":[0.0,21.2,22.9,20.9,36.6,43.5,56.2,61.0,65.1,84.9,100.2,126.4,123.9,137.3,203.1,269.4,372.3,417.4,495.2,510.2,637.9,786.7,984.8,1190.5,1232.4,1473.7,1601.8,1722.2,2202.3,2405.3,2420.8,2950.9,3027.6,3131.6,3608.9,3609.9,3922.6,3860.5,4295.3,4739.0,4510.2,5216.3,5399.2,5449.2,5593.0,5265.1,6024.4,5734.5,6363.6,6104.4,6116.9,6401.3,6886.8,6657.1,6722.5,6699.1,7302.8,7123.0,7062.9,6988.6,6859.4,6348.4,6577.7,6903.6,6461.2,6970.5,5943.4,6199.1,6196.2,6139.5,6004.0,6257.3,6189.5,5043.4,5054.8,5407.3,5049.4,5268.7,5145.6,4840.1,4671.4,4468.0,4600.6,4734.1,4266.4,4348.3,3700.8,3649.5,3741.7,3688.8,3348.9,2989.9,2749.8,3015.8,2925.9,2319.1,2413.0,2461.5,2119.3,2138.4,2057.5,1570.1,2105.4,1500.3,1521.9,1543.0,1314.1,1145.1,1160.5,982.5,976.7,930.8,898.4,888.3,759.2,742.7,736.1,794.0,743.2,705.9,742.7,634.4,727.3,655.1,701.7,680.4,654.2,607.3,587.7,599.5,569.8,569.1,524.0,514.6,513.9,505.5,503.7,544.1,586.0,539.6,612.1,612.5,534.9,492.3,468.8,464.5,487.6,464.1,441.9,454.9,456.9,457.0,449.3,469.0,477.6,475.3,484.9,488.3,481.6,470.5,461.9,458.9,447.3,434.9,427.5,422.8,436.5,447.8,442.8,459.2,445.1,436.0,400.8,385.2,391.4,364.8,380.5,355.6,370.1,331.4,345.9,344.8,357.4,320.8,323.3,302.4,311.9,297.3,288.4,286.6,280.0,273.2,271.7,249.8,238.7,242.1,237.2,230.7,249.6,226.4,229.3,231.1,217.3,215.0,215.0,204.4,199.4,191.9,206.1,201.4,204.3,196.8,220.1,221.5,213.6,219.2,203.6,214.4,200.4,201.1,201.8,188.6,216.8,218.9,217.2,240.2,234.9,228.9,230.4,234.1,229.5,249.0,248.8,233.1,231.8,217.4,229.9,215.4,213.4,219.2,207.3,209.6,229.3,208.3,178.8,171.7,167.7,169.0,172.7,173.2,156.9,146.2,141.6,138.8,131.6,134.0,124.0,134.0,128.3,134.1,129.1,131.2,111.2,155.4,142.4,129.6,126.2,127.9,138.0,123.1,119.1,447.1,922.5,883.5,938.3,844.8,925.6,847.6,736.2,835.2,825.3,759.6,777.7,732.8,706.3,685.5,612.2,625.2,610.2,640.4,525.5],"hi":[0.2,33.0,36.6,36.4,53.8,64.3,78.2,111.2,166.8,185.8,207.8,252.1,261.1,305.3,394.1,499.3,654.7,758.6,975.2,1068.8,1277.4,1657.4,1769.4,2189.8,2186.3,2553.1,3046.3,3380.7,3542.0,3896.8,4116.1,4496.0,4477.4,5123.4,4985.5,5424.0,5889.5,5926.8,6654.8,6469.5,6764.7,6541.1,7158.5,7400.8,7495.1,7762.0,8303.2,8508.9,8396.4,8815.5,9053.9,8980.3,9537.4,9148.5,9477.3,10313.8,9816.7,10372.4,10812.7,9663.2,10106.2,10709.1,9712.7,10526.8,10966.0,10094.0,10080.7,9058.6,9485.2,10242.2,9987.4,9302.6,9181.2,9293.0,9114.4,9445.0,9161.1,9435.3,9331.4,9336.8,8898.7,9077.1,9519.9,8993.8,9204.7,8825.7,8506.0,8422.1,8756.5,9061.1,8131.6,8370.1,8288.7,8127.7,7617.4,7727.7,7512.0,7649.4,7220.1,6829.4,6975.7,6990.2,6501.6,5634.2,5788.7,6438.5,5710.6,5581.5,5221.3,5604.7,5253.5,5180.6,5113.5,5204.5,4105.5,4437.2,4130.0,4090.6,3985.8,3458.3,3632.0,3813.6,3490.5,3158.0,2756.6,2465.9,2605.7,2691.4,2193.6,2019.8,2151.0,1902.9,1923.9,1941.5,1792.9,2057.6,1812.4,2597.7,11414.1,31208.1,52467.7,42692.7,33525.7,33906.5,35087.7,31691.1,29336.5,28413.7,25915.1,24627.4,18661.5,18127.2,16846.3,14654.6,13067.6,12598.1,9913.2,9837.9,9285.1,6578.2,6316.8,7358.5,6242.6,6016.4,5842.1,5585.8,5563.2,5337.0,4908.4,5405.2,5279.3,4846.3,5516.3,5146.4,3871.6,4565.2,4686.1,7674.1,5933.0,4248.0,4529.2,4117.3,4141.4,3848.2,3967.2,4174.8,4376.7,3915.8,3919.8,3718.8,3547.0,3737.4,3677.0,3812.3,3119.2,3009.6,3088.0,3308.9,2766.1,2747.6,2848.7,3092.3,3203.6,2812.3,2849.1,2770.8,2765.6,2469.3,3048.3,2809.6,2594.2,2769.0,2793.9,3025.0,2745.6,3063.4,2752.3,2898.4,2013.7,2686.0,2689.4,3175.0,2520.1,1959.4,2604.6,2281.9,3660.9,3118.9,3050.6,2889.8,2139.5,2371.9,2405.6,1955.6,1934.0,2255.8,1979.9,2583.2,2723.5,3412.2,3668.7,3022.3,4401.1,5006.2,6734.8,8454.6,9560.7,14874.9,25729.1,44883.2,75580.6,89215.6,121934.7,110912.0,94997.6,84776.0,55662.5,51137.0,67986.4,52514.1,53306.8,43903.2,33208.3,43692.2,50259.1,47994.6,31296.0,36623.4,31439.0,30665.6,28632.9,23395.7,23547.9,63546.6,109340.1,165447.1,166119.6,182966.6,152369.3,145603.7,154935.3,161092.0,160795.0,171098.7,146235.8,135597.2,139288.3,135794.0,131794.0,102210.6,117545.3]},"nenhuma":{"m":[4.1,110.1,500.2,1237.6,2109.3,3628.3,3058.6,2625.9,1849.6,1349.8,1188.9,1209.2,1112.0,1088.7,970.4,1150.9,863.2,939.4,1010.5,1072.4,1206.4,1093.7,972.2,1243.5,1241.5,1153.8,1147.6,1294.7,1543.8,1322.4,1266.6,1372.4,1559.9,1510.5,1464.2,1528.1,1201.2,1690.2,1665.3,1689.2,1545.1,1633.5,1467.9,1820.6,1969.7,2253.9,2842.0,2344.6,1650.2,1213.9,977.4,1093.7,922.7,1007.1,781.6,501.8,703.0,554.4,470.2,725.4,453.8,525.6,324.0,453.2,593.1,1230.2,768.9,388.1,335.5,514.9,347.4,664.9,775.8,502.2,391.8,350.6,356.3,279.9,303.9,140.2,193.3,167.1,216.6,158.8,144.9,152.8,152.3,160.5,176.1,156.2,137.9,127.3,128.2,92.1,112.9,74.2,79.3,76.1,112.6,86.0,66.5,115.6,87.2,50.2,94.8,65.9,75.1,85.0,81.5,71.8,97.9,90.5,102.8,71.5,62.7,51.8,78.9,77.9,81.6,88.7,78.6,79.3,107.9,118.7,90.7,195.9,205.6,32.5,39.4,74.5,54.9,67.0,120.6,81.0,81.4,71.9,79.0,69.6,107.7,96.2,91.9,89.3,68.3,92.1,90.5,69.1,91.0,105.3,115.1,93.3,89.8,79.3,90.0,77.7,80.0,72.4,81.9,98.6,396.2,231.3,288.7,187.5,219.1,215.2,153.8,152.7,88.1,142.4,175.0,47.8,170.1,181.0,131.2,207.4,54.8,99.2,105.8,85.2,77.1,342.3,37.3,203.9,135.3,189.5,176.7,137.0,165.7,191.4,227.4,144.2,85.9,61.6,62.2,73.4,78.0,40.9,166.4,186.3,147.1,58.8,59.8,59.8,101.5,73.5,126.2,118.3,81.7,69.0,57.2,64.6,62.1,63.7,52.4,70.3,64.0,52.1,44.7,42.0,54.2,61.9,43.8,52.9,43.6,47.0,58.6,57.0,83.9,130.2,91.8,73.6,53.1,38.7,50.4,57.1,47.9,56.9,43.4,56.3,44.0,67.5,79.8,29.5,240.2,273.2,25.4,204.5,173.4,118.8,99.9,69.9,58.1,67.6,67.0,57.8,55.4,54.5,59.4,41.9,52.8,47.2,49.6,82.7,57.9,78.1,56.3,58.0,61.8,60.3,68.4,62.8,52.1,38.2,47.0,56.9,59.1,50.8,109.0,283.6,1360.8,166.3,404.4,442.6,304.1,205.8,170.3,120.2,103.6,85.7,100.9,78.6,81.1,90.7,76.5,73.2,63.0,66.6,79.6,73.7,67.5,70.3],"lo":[3.5,65.7,33.5,59.5,45.1,67.0,106.7,135.1,275.5,283.3,312.0,208.6,216.2,219.3,214.1,267.3,362.3,194.6,217.0,306.2,367.9,273.1,359.2,292.3,446.2,381.9,453.6,439.2,551.7,272.4,445.7,457.4,453.0,275.1,392.1,289.6,385.7,451.9,367.0,377.8,536.9,571.6,371.5,170.6,329.7,557.7,381.9,383.9,567.7,590.4,601.5,12.3,322.6,236.5,251.0,29.2,243.9,58.1,22.3,-52.8,53.8,9.8,1.5,29.1,-1.6,-2.0,13.6,-8.8,-4.1,-0.7,14.9,5.7,180.5,112.2,111.8,57.4,72.4,151.1,60.0,97.9,78.7,68.3,95.3,80.0,20.0,120.6,140.8,4.2,100.2,78.4,84.6,1.8,41.4,49.4,35.8,10.8,21.9,34.9,90.0,31.2,4.4,66.4,57.0,11.3,77.6,-27.2,25.3,39.3,7.5,47.7,37.3,36.3,60.0,0.5,29.5,-0.4,24.6,34.7,37.2,26.6,45.8,22.8,13.8,2.1,9.7,10.5,6.2,-24.8,-42.1,10.0,-2.3,46.4,90.5,29.1,16.6,34.6,-5.1,38.3,64.2,61.5,38.6,28.8,33.6,42.5,38.2,36.8,31.2,56.5,38.8,31.2,32.1,53.7,20.0,25.4,34.5,25.2,34.6,32.7,46.2,30.2,36.3,7.6,26.3,108.4,34.6,51.7,53.2,49.5,59.6,6.0,21.8,-16.5,37.8,17.1,-45.2,10.1,6.5,16.8,-84.6,15.4,-15.3,-168.4,6.7,13.4,94.0,37.9,77.2,70.9,102.1,19.0,-28.9,-42.9,-4.0,22.4,35.3,14.6,2.6,29.8,13.4,28.0,20.9,39.3,41.6,27.1,32.7,32.6,19.1,34.1,21.9,27.0,19.0,23.9,23.8,28.7,17.9,6.9,10.2,12.0,10.2,18.1,26.5,22.0,16.2,20.6,22.0,18.0,15.0,18.5,30.3,16.8,11.1,18.0,21.0,14.9,17.1,13.9,12.9,14.6,13.7,20.2,21.8,-5.5,20.7,20.3,-79.8,19.5,27.2,34.2,28.4,15.2,17.1,17.4,18.5,19.1,14.1,15.4,20.5,18.6,22.1,19.8,19.2,33.1,24.1,28.5,31.8,14.6,18.1,25.3,27.0,28.8,22.2,16.1,20.8,23.3,26.0,22.6,27.4,15.7,39.8,24.3,29.8,26.5,31.3,46.1,45.3,34.9,43.5,31.4,48.7,17.1,34.8,32.2,25.3,20.2,-29.7,-6.1,4.7,8.7,3.9,16.1],"hi":[5.0,164.2,1097.0,3088.7,6622.1,15467.2,12729.2,8868.7,6468.4,4351.4,3351.4,3143.6,2667.3,2319.1,2004.4,1950.0,1685.2,2087.6,2353.8,2768.7,2677.3,2479.2,1909.7,2722.7,2871.8,2896.8,2614.4,2551.7,3252.8,2715.0,2565.1,2955.8,3263.2,2762.1,2642.3,3043.1,2321.5,3057.0,2996.1,3077.3,3310.5,2905.6,2986.0,4485.8,4739.5,5351.5,5972.0,4961.5,3620.3,2072.1,1999.0,2445.3,1684.0,1818.4,1722.7,1523.6,1372.5,1441.5,772.5,2151.3,1267.1,1182.6,481.6,1187.2,1909.6,4248.6,2494.9,678.0,1364.4,1533.9,1198.1,2502.9,2913.9,1773.9,1043.7,1286.6,847.9,460.2,814.3,182.4,409.2,323.9,336.4,207.0,306.6,169.2,167.6,336.3,237.9,221.0,189.0,248.6,249.4,163.2,159.7,127.0,137.1,179.7,134.8,133.0,117.9,168.6,135.1,94.1,120.7,145.0,105.5,164.9,165.9,101.9,150.0,123.5,151.9,116.9,100.2,116.0,116.8,115.9,106.5,124.1,110.2,119.1,299.7,279.2,237.0,755.4,754.4,95.4,110.4,171.3,107.7,104.9,184.3,120.4,129.9,127.0,123.3,129.4,150.8,133.4,130.9,120.6,113.6,119.6,136.2,108.8,129.2,185.2,231.5,129.3,143.3,101.8,137.5,119.9,134.1,102.9,121.9,133.1,1653.5,878.2,1076.3,632.6,747.3,559.0,387.9,372.4,164.7,241.9,322.8,101.3,444.8,744.9,281.8,654.4,225.2,231.5,224.6,197.0,186.8,1314.2,132.1,877.7,381.4,459.7,347.3,259.6,352.5,549.6,627.9,510.2,129.0,153.6,122.9,175.0,119.1,73.7,635.1,666.0,467.5,98.9,90.2,89.0,134.6,129.9,279.6,307.0,189.2,121.6,87.7,141.2,127.6,115.4,108.3,113.3,106.6,95.3,93.8,62.0,104.4,113.7,72.3,68.7,101.1,96.5,82.4,99.1,247.8,492.6,273.7,198.5,142.1,80.0,112.8,118.4,107.4,103.7,102.5,107.2,82.3,150.5,146.9,65.9,899.5,1029.7,118.6,748.6,510.9,338.2,145.9,95.6,104.4,142.3,153.2,100.5,120.3,100.2,129.2,71.2,84.4,100.8,105.7,197.6,100.6,171.1,110.7,114.1,131.3,102.2,138.0,146.2,96.9,92.6,103.4,123.9,127.6,71.6,191.3,1176.6,6566.9,663.7,1754.5,1981.4,1244.3,628.8,459.0,313.2,221.0,121.0,181.0,138.9,107.4,148.2,123.5,115.6,102.0,112.2,144.3,120.4,102.3,104.4]}}};
+
+  /* ============================================================
+     A TABELA DE Q EM ESCALA
+     ============================================================ */
+  var tb = { k: "cp", n: 10 };
+
+  function grande(x) {
+    if (x < 1e6) return milhar(x);
+    var e = Math.floor(Math.log10(x)), m = x / Math.pow(10, e);
+    return num(m, 1) + " × 10<sup>" + e + "</sup>";
+  }
+
+  function tbUpd() {
+    var cel, mem, vis, msg = $("tbMsg");
+    if (tb.k === "cp") {
+      cel = 2 * Math.pow(tb.n, 4);
+      mem = cel * 4;
+      vis = 30000 / cel;
+      $("tbCel").innerHTML = grande(cel);
+      $("tbMem").textContent = bytesFmt(mem);
+      $("tbVis").textContent = vis >= 10 ? num(vis, 0) : (vis >= 0.01 ? num(vis, 2) : "< 0,01");
+      if (vis < 1) { msg.className = "verdict bad"; msg.textContent = "A maioria das células nunca é visitada. Uma tabela assim é quase toda “não sei”, e o agente teria de aprender cada célula do zero."; }
+      else if (tb.n < 20) { msg.className = "verdict rec"; msg.textContent = "Cabe na memória, mas cada variável só tem " + tb.n + " níveis: a resolução é grosseira para equilibrar um mastro, e o ambiente continua contínuo por baixo."; }
+      else { msg.className = "verdict ok"; msg.textContent = "Ainda cabe, mas observe a coluna das visitas: aumentar a resolução dilui os dados."; }
+    } else {
+      var e = 7056 * Math.log10(256) + Math.log10(6);
+      $("tbCel").innerHTML = "10<sup>" + milhar(Math.floor(e)) + "</sup>";
+      $("tbMem").innerHTML = "10<sup>" + milhar(Math.floor(e + Math.log10(4))) + "</sup> B";
+      $("tbVis").textContent = "≈ 0";
+      msg.className = "verdict bad";
+      msg.textContent = "Mais células que átomos no universo. A tabela nem pode ser escrita, e dois quadros quase iguais seriam entradas sem relação.";
+    }
+    $("tbSliders").style.display = tb.k === "cp" ? "" : "none";
+  }
+
+  function bytesFmt(b) {
+    if (b < 1024) return b + " B";
+    if (b < 1048576) return num(b / 1024, 1) + " KB";
+    if (b < 1073741824) return num(b / 1048576, 1) + " MB";
+    if (b < 1099511627776) return num(b / 1073741824, 1) + " GB";
+    return num(b / 1099511627776, 1) + " TB";
+  }
+
+  wireSeg("tbSeg", function (k) { tb.k = k; tbUpd(); });
+  wireSld("tbN", "tbNOut", function (v) { return String(Math.round(v)); }, function (v) { tb.n = Math.round(v); tbUpd(); });
+
+  /* ============================================================
+     REPLAY: regressão em ordem × lote sorteado do buffer
+     polinômio de Legendre de grau 5; trajetória que vai e volta
+     ============================================================ */
+  var RP = { K: 6, B: 8, N: 300, T: 400 };
+  var rp = { modo: "seq", lr: 0.25, t: 0, w: [0, 0, 0, 0, 0, 0], buf: [], lote: [], errs: [], rodando: false, anim: 0 };
+
+  function rpVerd(s) { return 0.9 * Math.sin(2.6 * s) + 0.25 * s; }
+
+  function rpFeat(s) {
+    var P = [1, s];
+    for (var k = 2; k < RP.K; k++) P.push(((2 * k - 1) * s * P[k - 1] - (k - 1) * P[k - 2]) / k);
+    return P;
+  }
+
+  function rpPred(w, s) {
+    var P = rpFeat(s), v = 0;
+    for (var i = 0; i < RP.K; i++) v += w[i] * P[i];
+    return v;
+  }
+
+  function rpErro() {
+    var e = 0, n = 100;
+    for (var i = 0; i <= n; i++) {
+      var s = -1 + 2 * i / n, d = rpPred(rp.w, s) - rpVerd(s);
+      e += d * d;
+    }
+    return e / (n + 1);
+  }
+
+  function rpReset() {
+    rp.t = 0; rp.w = [0, 0, 0, 0, 0, 0]; rp.buf = []; rp.lote = []; rp.errs = [];
+    rp.rng = 12345;
+    rpUpd();
+  }
+
+  function rpRand() {
+    rp.rng = (rp.rng * 1664525 + 1013904223) % 4294967296;
+    return rp.rng / 4294967296;
+  }
+  function rpNormal() {
+    return Math.sqrt(-2 * Math.log(rpRand() + 1e-12)) * Math.cos(2 * Math.PI * rpRand());
+  }
+
+  function rpPasso() {
+    var ph = (rp.t % RP.T) / RP.T;
+    var s = -1 + 2 * (ph < .5 ? 2 * ph : 2 - 2 * ph);
+    s = clamp(s + 0.03 * rpNormal(), -1, 1);
+    rp.buf.push(s);
+    if (rp.buf.length > RP.N) rp.buf.shift();
+    var lote = [], i;
+    if (rp.modo === "seq") lote = rp.buf.slice(-RP.B);
+    else for (i = 0; i < RP.B; i++) lote.push(rp.buf[Math.floor(rpRand() * rp.buf.length)]);
+    var g = [0, 0, 0, 0, 0, 0];
+    lote.forEach(function (x) {
+      var P = rpFeat(x), e = rpVerd(x) - rpPred(rp.w, x);
+      for (var k = 0; k < RP.K; k++) g[k] += e * P[k] / RP.B;
+    });
+    for (i = 0; i < RP.K; i++) rp.w[i] += rp.lr * g[i];
+    rp.lote = lote;
+    rp.t++;
+    rp.errs.push(rpErro());
+    if (rp.errs.length > 300) rp.errs.shift();
+  }
+
+  function drawRp() {
+    var f = fit($("rpCanvas"));
+    if (!f) return;
+    var ctx = f.ctx;
+    var ax = eixos(ctx, f, -1, 1, -1.4, 1.4, "estado s", "q(s)", 1, 1);
+    var verd = [], ajus = [];
+    for (var i = 0; i <= 120; i++) {
+      var s = -1 + 2 * i / 120;
+      verd.push([ax.x(s), ax.y(rpVerd(s))]);
+      ajus.push([ax.x(s), ax.y(clamp(rpPred(rp.w, s), -1.4, 1.4))]);
+    }
+    if (rp.modo === "rep" && rp.buf.length) {
+      var lo = Math.min.apply(null, rp.buf), hi = Math.max.apply(null, rp.buf);
+      ctx.save(); ctx.fillStyle = css("--recompensa-bg");
+      ctx.fillRect(ax.x(lo), ax.T, ax.x(hi) - ax.x(lo), ax.h); ctx.restore();
+    } else if (rp.lote.length) {
+      var lo2 = Math.min.apply(null, rp.lote), hi2 = Math.max.apply(null, rp.lote);
+      ctx.save(); ctx.fillStyle = css("--recompensa-bg");
+      ctx.fillRect(ax.x(lo2) - 4, ax.T, ax.x(hi2) - ax.x(lo2) + 8, ax.h); ctx.restore();
+    }
+    linha(ctx, verd, css("--ambiente"), 2);
+    linha(ctx, ajus, css("--agente"), 2.6);
+    ctx.save(); ctx.fillStyle = css("--recompensa");
+    rp.lote.forEach(function (x) {
+      ctx.beginPath(); ctx.arc(ax.x(x), ax.y(rpVerd(x)), 4, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function rpUpd() {
+    var e = rp.errs.length ? rp.errs[rp.errs.length - 1] : rpErro();
+    var mx = rp.errs.length ? Math.max.apply(null, rp.errs) : e;
+    $("rpT").textContent = String(rp.t);
+    $("rpErr").textContent = num(e, 4);
+    $("rpMax").textContent = num(mx, 4);
+    $("rpRun").textContent = rp.rodando ? "Pausar" : "Rodar";
+    drawRp();
+  }
+
+  function rpTick() {
+    if (!rp.rodando) return;
+    for (var i = 0; i < 4; i++) rpPasso();
+    rpUpd();
+    rp.anim = requestAnimationFrame(rpTick);
+  }
+
+  wireSeg("rpSeg", function (k) { rp.modo = k; rp.rodando = false; cancelAnimationFrame(rp.anim); rpReset(); });
+  wireSld("rpLr", "rpLrOut", function (v) { return num(v, 2); }, function (v) { rp.lr = v; });
+  $("rpRun").addEventListener("click", function () {
+    if (rp.rodando) { rp.rodando = false; cancelAnimationFrame(rp.anim); rpUpd(); return; }
+    rp.rodando = true; rpUpd();
+    if (reduce) { for (var i = 0; i < 2000; i++) rpPasso(); rp.rodando = false; rpUpd(); }
+    else rp.anim = requestAnimationFrame(rpTick);
+  });
+  $("rpReset").addEventListener("click", function () { rp.rodando = false; cancelAnimationFrame(rp.anim); rpReset(); });
+
+  /* ============================================================
+     REDE-ALVO: w evolui a cada passo; w⁻ só muda a cada C passos
+     (ilustração com uma curva sintética)
+     ============================================================ */
+  var ra = { C: 50 };
+  var RA_T = 400;
+
+  function raW(t) {
+    return 1 + 0.9 * (1 - Math.exp(-t / 120)) + 0.28 * Math.sin(t / 9) + 0.22 * Math.sin(t / 3.1 + 1);
+  }
+
+  function drawRa() {
+    var f = fit($("raCanvas"));
+    if (!f) return;
+    var ctx = f.ctx;
+    var ax = eixos(ctx, f, 0, RA_T, 0.4, 2.6, "passos de treino", "valor do peso", 1);
+    var a = [], b = [];
+    for (var t = 0; t <= RA_T; t++) {
+      a.push([ax.x(t), ax.y(raW(t))]);
+      b.push([ax.x(t), ax.y(raW(Math.floor(t / ra.C) * ra.C))]);
+    }
+    linha(ctx, a, css("--agente"), 1.6);
+    linha(ctx, b, css("--recompensa"), 2.4);
+  }
+
+  function raUpd() {
+    var d = 0;
+    for (var t = 0; t <= RA_T; t++) d += Math.abs(raW(t) - raW(Math.floor(t / ra.C) * ra.C));
+    d /= (RA_T + 1);
+    var msg = $("raMsg");
+    if (ra.C <= 2) { msg.className = "verdict bad"; msg.textContent = "C ≈ 1: w⁻ quase não difere de w. É voltar a perseguir o próprio alvo (a variante “sem rede-alvo”)."; }
+    else if (ra.C >= 120) { msg.className = "verdict rec"; msg.textContent = "O alvo fica estacionário por muito tempo, mas defasado (diferença média " + num(d, 2) + "): a informação nova demora a chegar em y."; }
+    else { msg.className = "verdict ok"; msg.textContent = "O alvo vira uma escada: parado entre as cópias, com defasagem média de " + num(d, 2) + "."; }
+    drawRa();
+  }
+
+  wireSld("raC", "raCOut", function (v) { return String(Math.round(v)); }, function (v) { ra.C = Math.round(v); raUpd(); });
+
+  /* ============================================================
+     OS RESULTADOS MEDIDOS (média e faixa mín–máx de 5 sementes)
+     ============================================================ */
+  var EXV = [
+    { k: "completo",   cor: "--ambiente" },
+    { k: "sem-replay", cor: "--recompensa" },
+    { k: "sem-alvo",   cor: "--agente" },
+    { k: "nenhuma",    cor: "--alerta" }
+  ];
+  var ex = { m: "ret", on: { "completo": 1, "sem-replay": 1, "sem-alvo": 1, "nenhuma": 1 } };
+
+  function symlog(v) { return (v < 0 ? -1 : 1) * Math.log10(1 + Math.abs(v)); }
+
+  function drawEx() {
+    var f = fit($("exCanvas"));
+    if (!f) return;
+    var ctx = f.ctx, D = EXDADOS[ex.m], isQ = ex.m === "q";
+    var L = 52, R = 12, T = 14, B = 34, w = f.w - L - R, h = f.h - T - B;
+    var y0 = isQ ? symlog(-300) : 0, y1 = isQ ? symlog(1e5) : 520, x1 = 30000;
+    function X(v) { return L + w * v / x1; }
+    function Y(v) { var q = isQ ? symlog(v) : v; return T + h - h * (q - y0) / (y1 - y0); }
+
+    var ticks = isQ ? [-100, 0, 10, 100, 1e3, 1e4, 1e5] : [0, 100, 200, 300, 400, 500];
+    ctx.save();
+    ctx.font = "10px " + fam("--mono"); ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    ticks.forEach(function (v) {
+      var py = Y(v);
+      ctx.strokeStyle = css("--rule-soft"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + w, py); ctx.stroke();
+      ctx.fillStyle = css("--ink-mute");
+      ctx.fillText(Math.abs(v) >= 1e3 ? "10" + String(Math.round(Math.log10(Math.abs(v)))).replace(/\d/g, function (d) { return "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]; }) : String(v), L - 6, py);
+    });
+    ctx.strokeStyle = css("--rule");
+    ctx.beginPath(); ctx.moveTo(L, T); ctx.lineTo(L, T + h); ctx.lineTo(L + w, T + h); ctx.stroke();
+    ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = css("--ink-mute");
+    for (var j = 0; j <= 6; j++) ctx.fillText(milhar(x1 * j / 6), L + w * j / 6, T + h + 6);
+    ctx.font = "10px " + fam("--sans"); ctx.textAlign = "right";
+    ctx.fillText("passos de interação", L + w, T + h + 20);
+    ctx.restore();
+
+    /* referências */
+    var refs = isQ ? [[99.3, "valor verdadeiro máximo (99)"]] : [[21.9, "política aleatória (22)"], [500, "teto (500)"]];
+    refs.forEach(function (r) {
+      ctx.save();
+      ctx.strokeStyle = css("--ink-mute"); ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(L, Y(r[0])); ctx.lineTo(L + w, Y(r[0])); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = css("--ink-mute"); ctx.font = "10px " + fam("--sans");
+      ctx.textAlign = "left"; ctx.textBaseline = r[0] > 100 && !isQ ? "top" : "bottom";
+      ctx.fillText(r[1], L + 6, Y(r[0]) + (ctx.textBaseline === "top" ? 3 : -3));
+      ctx.restore();
+    });
+
+    EXV.forEach(function (v) {
+      if (!ex.on[v.k]) return;
+      var S = D[v.k], xs = D.x, cor = css(v.cor), i;
+      ctx.save();
+      ctx.globalAlpha = 0.16; ctx.fillStyle = cor;
+      ctx.beginPath();
+      for (i = 0; i < xs.length; i++) ctx.lineTo(X(xs[i]), Y(S.hi[i]));
+      for (i = xs.length - 1; i >= 0; i--) ctx.lineTo(X(xs[i]), Y(S.lo[i]));
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    });
+    EXV.forEach(function (v) {
+      if (!ex.on[v.k]) return;
+      var S = D[v.k], xs = D.x, pts = [];
+      for (var i = 0; i < xs.length; i++) pts.push([X(xs[i]), Y(S.m[i])]);
+      linha(ctx, pts, css(v.cor), 2);
+    });
+  }
+
+  function exUpd() {
+    var msg = $("exMsg");
+    if (ex.m === "ret") {
+      msg.className = "verdict rec";
+      msg.textContent = "As faixas se sobrepõem em quase todo o treino. Só “completo” contra “nenhuma” tem separação clara no fim; a ordem entre as variantes intermediárias não é conclusiva com 5 sementes.";
+    } else {
+      msg.className = "verdict bad";
+      msg.textContent = "Sem rede-alvo, o max q̂ passa de 10³ em poucos milhares de passos e chega a 10⁴–10⁵; o valor verdadeiro não passa de 99. Com a rede-alvo, sobe suavemente até ~100 e para.";
+    }
+    drawEx();
+  }
+
+  wireSeg("exSeg", function (k) { ex.m = k; exUpd(); });
+  $("exSeries").addEventListener("change", function (ev) {
+    var k = ev.target.getAttribute("data-k");
+    if (k) { ex.on[k] = ev.target.checked ? 1 : 0; drawEx(); }
+  });
+
+
+  /* ---------------- tema ---------------- */
+  var themeBtn = $("themeBtn");
+  var modes = ["auto", "light", "dark"];
+  var labels = { auto: "Tema: automático", light: "Tema: claro", dark: "Tema: escuro" };
+  var mi = 0;
+  themeBtn.addEventListener("click", function () {
+    mi = (mi + 1) % modes.length;
+    var m = modes[mi];
+    if (m === "auto") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", m);
+    themeBtn.textContent = labels[m];
+    redrawAll();
+  });
+
+  /* ---------------- exercícios ---------------- */
+  Array.prototype.forEach.call(document.querySelectorAll("[data-reveal]"), function (btn) {
+    btn.setAttribute("data-lab", btn.textContent);
+    btn.addEventListener("click", function () {
+      var sol = btn.parentNode.querySelector(".sol");
+      if (sol.hasAttribute("hidden")) { sol.removeAttribute("hidden"); btn.textContent = "Ocultar"; }
+      else { sol.setAttribute("hidden", ""); btn.textContent = btn.getAttribute("data-lab") || "Mostrar"; }
+    });
+  });
+
+  /* ---------------- navegação (documento) ---------------- */
+  var links = Array.prototype.slice.call(document.querySelectorAll("#toc a"));
+  var secs = links.map(function (a) { return document.querySelector(a.getAttribute("href")); });
+  if ("IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (entries) {
+      if (isPresent()) return;
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        var i = secs.indexOf(e.target);
+        links.forEach(function (a, j) { a.classList.toggle("on", j === i); });
+      });
+    }, { rootMargin: "-15% 0px -75% 0px" });
+    secs.forEach(function (s) { if (s) io.observe(s); });
+  }
+
+  /* ============================================================
+     MODO APRESENTAÇÃO
+     ============================================================ */
+  var slides = Array.prototype.slice.call(document.querySelectorAll(".slide"));
+  var cur = 0;
+  var hudWhere = $("hudWhere"), hudCount = $("hudCount");
+  var hudBar = $("hudBar"), hudZoom = $("hudZoom");
+
+  function isPresent() { return root.getAttribute("data-mode") === "present"; }
+
+  var ps = 1;
+  try {
+    var saved = parseFloat(localStorage.getItem("ppgi071-ps"));
+    if (isFinite(saved) && saved >= .6 && saved <= 2.2) ps = saved;
+  } catch (e) {}
+
+  function applyPs() {
+    root.style.setProperty("--ps", String(ps));
+    hudZoom.textContent = Math.round(ps * 100) + "%";
+    try { localStorage.setItem("ppgi071-ps", String(ps)); } catch (e) {}
+    redrawAll();
+  }
+  function bumpPs(d) { ps = Math.min(2.2, Math.max(.6, Math.round((ps + d) * 100) / 100)); applyPs(); }
+
+  $("hudZoomIn").addEventListener("click", function () { bumpPs(.1); });
+  $("hudZoomOut").addEventListener("click", function () { bumpPs(-.1); });
+
+  function show(i) {
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach(function (s, j) { s.classList.toggle("on", j === cur); });
+    hudWhere.innerHTML = "<b>" + (slides[cur].getAttribute("data-sec") || "") + "</b>";
+    hudCount.textContent = (cur + 1) + " / " + slides.length;
+    hudBar.style.width = (((cur + 1) / slides.length) * 100) + "%";
+    slides[cur].scrollTop = 0;
+    redrawAll();
+  }
+
+  function enterPresent() {
+    var best = 0, bestD = Infinity, mid = window.scrollY + window.innerHeight / 3;
+    slides.forEach(function (s, j) {
+      var el = s.firstElementChild;
+      if (!el) return;
+      var d = Math.abs(el.getBoundingClientRect().top + window.scrollY - mid);
+      if (d < bestD) { bestD = d; best = j; }
+    });
+    root.setAttribute("data-mode", "present");
+    if (root.requestFullscreen) root.requestFullscreen().catch(function () {});
+    applyPs();
+    show(best);
+  }
+
+  function exitPresent() {
+    root.removeAttribute("data-mode");
+    slides.forEach(function (s) { s.classList.remove("on"); });
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+    var el = slides[cur] && slides[cur].firstElementChild;
+    if (el) el.scrollIntoView({ block: "center" });
+    redrawAll();
+  }
+
+  $("presentBtn").addEventListener("click", enterPresent);
+  $("hudExit").addEventListener("click", exitPresent);
+  $("hudNext").addEventListener("click", function () { show(cur + 1); });
+  $("hudPrev").addEventListener("click", function () { show(cur - 1); });
+
+  document.addEventListener("fullscreenchange", function () {
+    if (!document.fullscreenElement && isPresent()) exitPresent();
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.target.tagName === "INPUT") return;
+    if (!isPresent()) {
+      if (ev.key === "p" || ev.key === "P") { ev.preventDefault(); enterPresent(); }
+      return;
+    }
+    switch (ev.key) {
+      case "ArrowRight": case "PageDown": case " ": case "Enter":
+        ev.preventDefault(); show(cur + 1); break;
+      case "ArrowLeft": case "PageUp":
+        ev.preventDefault(); show(cur - 1); break;
+      case "Home": ev.preventDefault(); show(0); break;
+      case "End": ev.preventDefault(); show(slides.length - 1); break;
+      case "+": case "=": ev.preventDefault(); bumpPs(.1); break;
+      case "-": case "_": ev.preventDefault(); bumpPs(-.1); break;
+      case "0": ev.preventDefault(); ps = 1; applyPs(); break;
+      case "Escape": exitPresent(); break;
+    }
+  });
+
+
+  /* ---------------- redraw ---------------- */
+  function redrawAll() {
+    drawHero(); drawRp(); drawRa(); drawEx();
+  }
+  window.addEventListener("resize", redrawAll);
+
+  hudZoom.textContent = Math.round(ps * 100) + "%";
+  tbUpd();
+  rpReset();
+  raUpd();
+  exUpd();
+  redrawAll();
+  if (!reduce) requestAnimationFrame(heroTick);
+})();
+</script>
+
